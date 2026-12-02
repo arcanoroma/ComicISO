@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -7,7 +8,7 @@ using ComicISO.Format.Models;
 namespace ComicISO.Editor;
 
 /// <summary>
-/// Active operation phase rendered as a color-coded spinning ring around the cursor:
+/// Active operation phase rendered as a sleek color-coded spinning thread around the cursor:
 /// Yellow = tracing contour, Blue = running OCR, Green = translating text.
 /// </summary>
 public enum PointerSpinnerPhase
@@ -41,13 +42,18 @@ public sealed class PenAnchor
 /// <summary>
 /// Lightweight transparent overlay rendered on top of the comic page canvas that draws:
 /// - Animated "marching ants" dashed outlines for all regions
-/// - ID badge pills at top-left of each contour
-/// - A clickable red "✕" delete button at top-right of the selected contour
-/// - Live cubic Bézier / polygon Pen Tool anchors, handles, and curve preview
+/// - ID badge pill at top-left of each contour
+/// - Clickable red "✕" delete button at top-right of the selected contour
+/// - Clickable per-language status tags ([IT] [EN] [ES]) directly below every contour
+/// - Live cubic Bézier / polygon Pen Tool preview
+/// - Clean single-thread spinning ring at the pointer during async operations
 /// </summary>
 public sealed class RegionOverlayControl : Control
 {
+    private sealed record LanguageTagHitbox(Rect Bounds, TextRegion Region, string LanguageCode);
+
     private readonly DispatcherTimer _timer;
+    private readonly List<LanguageTagHitbox> _languageTagHitboxes = [];
     private double _dashOffset;
     private double _spinnerAngle;
     private Point? _deleteButtonCenter;
@@ -55,6 +61,18 @@ public sealed class RegionOverlayControl : Control
 
     public IReadOnlyList<TextRegion> Regions { get; set; } = [];
     public TextRegion? SelectedRegion { get; set; }
+    public IReadOnlyList<string> LanguageCodes { get; set; } = [];
+
+    /// <summary>
+    /// Returns true if the given (regionId, langCode) already contains text.
+    /// </summary>
+    public Func<string, string, bool>? HasTextForLanguage { get; set; }
+
+    /// <summary>
+    /// Returns the language code currently displayed on the given regionId.
+    /// </summary>
+    public Func<string, string>? GetDisplayedLanguage { get; set; }
+
     public IReadOnlyList<PenAnchor> PenAnchors { get; set; } = [];
     public Point2D? PenHoverPoint { get; set; }
     public bool PenHoverClosesPath { get; set; }
@@ -85,10 +103,6 @@ public sealed class RegionOverlayControl : Control
         _timer.Start();
     }
 
-    /// <summary>
-    /// Returns true if the pointer position (in control coordinates) hits the red "✕"
-    /// delete button drawn at the top-right corner of the currently selected contour.
-    /// </summary>
     public bool HitTestDeleteButton(Point controlPos)
     {
         if (!ShowOutlines || SelectedRegion is null || _deleteButtonCenter is null)
@@ -99,10 +113,32 @@ public sealed class RegionOverlayControl : Control
         return (dx * dx + dy * dy) <= (DeleteButtonRadius + 4) * (DeleteButtonRadius + 4);
     }
 
+    public bool HitTestLanguageTag(Point controlPos, out TextRegion? region, out string languageCode)
+    {
+        region = null;
+        languageCode = string.Empty;
+        if (!ShowOutlines)
+            return false;
+
+        // Check in reverse draw order so topmost tags win
+        for (var i = _languageTagHitboxes.Count - 1; i >= 0; i--)
+        {
+            var box = _languageTagHitboxes[i];
+            if (box.Bounds.Inflate(2).Contains(controlPos))
+            {
+                region = box.Region;
+                languageCode = box.LanguageCode;
+                return true;
+            }
+        }
+        return false;
+    }
+
     public override void Render(DrawingContext context)
     {
         base.Render(context);
         _deleteButtonCenter = null;
+        _languageTagHitboxes.Clear();
 
         if (!ShowOutlines || PageWidth <= 0 || PageHeight <= 0 || Bounds.Width <= 0 || Bounds.Height <= 0)
         {
@@ -126,7 +162,7 @@ public sealed class RegionOverlayControl : Control
         foreach (var region in Regions)
         {
             var isSelected = ReferenceEquals(region, SelectedRegion);
-            DrawShape(context, region.Shape, scaleX, scaleY, darkBacking, isSelected ? selectedAnts : normalAnts, region.Id, isSelected);
+            DrawShape(context, region, scaleX, scaleY, darkBacking, isSelected ? selectedAnts : normalAnts, isSelected);
         }
 
         if (PenAnchors.Count > 0)
@@ -151,15 +187,11 @@ public sealed class RegionOverlayControl : Control
             _ => Colors.White
         };
 
-        const double radius = 15.0;
+        const double radius = 13.0;
+        const double sweepDeg = 255.0;
+        const int segments = 20;
 
-        // Subtle dark halo so the spinning ring is always visible on both white bubbles and dark art
-        var trackPen = new Pen(new SolidColorBrush(Color.FromArgb(150, 12, 14, 20)), 5.0);
-        context.DrawEllipse(null, trackPen, center, radius, radius);
-
-        // Draw a crisp 250-degree rotating arc around the cursor
-        const double sweepDeg = 250.0;
-        const int segments = 18;
+        // Clean single-thread rotating arc only (no outer track ring)
         var arcGeo = new StreamGeometry();
         using (var ctx = arcGeo.Open())
         {
@@ -175,32 +207,87 @@ public sealed class RegionOverlayControl : Control
             ctx.EndFigure(isClosed: false);
         }
 
-        var arcPen = new Pen(new SolidColorBrush(color), 3.4, lineCap: PenLineCap.Round);
+        var arcPen = new Pen(new SolidColorBrush(color), 3.0, lineCap: PenLineCap.Round);
         context.DrawGeometry(null, arcPen, arcGeo);
     }
 
     private void DrawShape(
         DrawingContext context,
-        RegionShape shape,
+        TextRegion region,
         double scaleX,
         double scaleY,
         Pen backingPen,
         Pen antsPen,
-        string? label,
         bool isSelected)
     {
-        var geometry = BuildGeometry(shape, scaleX, scaleY, out var topLeft, out var topRight);
+        var geometry = BuildGeometry(region.Shape, scaleX, scaleY, out var topLeft, out var topRight, out var bottomLeft);
         if (geometry is null)
             return;
 
         context.DrawGeometry(null, backingPen, geometry);
         context.DrawGeometry(null, antsPen, geometry);
 
-        if (!string.IsNullOrWhiteSpace(label))
-            DrawIdBadge(context, label, topLeft, isSelected);
+        if (!string.IsNullOrWhiteSpace(region.Id))
+            DrawIdBadge(context, region.Id, topLeft, isSelected);
 
         if (isSelected)
             DrawDeleteButton(context, topRight);
+
+        if (LanguageCodes.Count > 0)
+            DrawLanguageTags(context, region, bottomLeft);
+    }
+
+    private void DrawLanguageTags(DrawingContext context, TextRegion region, Point bottomLeft)
+    {
+        var activeLang = GetDisplayedLanguage?.Invoke(region.Id) ?? string.Empty;
+        var cursorX = Math.Max(2.0, bottomLeft.X);
+        var tagY = Math.Min(Math.Max(2.0, bottomLeft.Y + 4.0), Math.Max(2.0, Bounds.Height - 22.0));
+
+        var filledBg = new SolidColorBrush(Color.FromArgb(235, 31, 138, 84));        // Solid green = translated / has text
+        var filledActiveBg = new SolidColorBrush(Color.FromArgb(245, 45, 108, 223)); // Solid blue = active displayed & has text
+        var emptyBg = new SolidColorBrush(Color.FromArgb(190, 22, 25, 34));          // Dark hollow = empty (click to translate!)
+        var emptyPen = new Pen(new SolidColorBrush(Color.FromArgb(190, 150, 160, 180)), 1.2);
+        var activeBorderPen = new Pen(Brushes.White, 1.6);
+
+        foreach (var langCode in LanguageCodes)
+        {
+            var hasText = HasTextForLanguage?.Invoke(region.Id, langCode) == true;
+            var isDisplayed = string.Equals(activeLang, langCode, StringComparison.OrdinalIgnoreCase);
+
+            var labelText = langCode.ToUpperInvariant();
+            IBrush fg = hasText || isDisplayed
+                ? Brushes.White
+                : new SolidColorBrush(Color.FromRgb(165, 175, 195));
+
+            var formatted = new FormattedText(
+                labelText,
+                CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight,
+                new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Bold),
+                10,
+                fg);
+
+            const double padX = 6;
+            const double padY = 2;
+            var w = Math.Max(24, formatted.Width + padX * 2);
+            var h = formatted.Height + padY * 2;
+            var rect = new Rect(cursorX, tagY, w, h);
+
+            IBrush bg = hasText
+                ? (isDisplayed ? filledActiveBg : filledBg)
+                : emptyBg;
+
+            Pen? border = isDisplayed
+                ? activeBorderPen
+                : (hasText ? null : emptyPen);
+
+            context.DrawRectangle(bg, border, rect, 4, 4);
+            var textX = rect.X + (w - formatted.Width) / 2.0;
+            context.DrawText(formatted, new Point(textX, rect.Y + padY));
+
+            _languageTagHitboxes.Add(new LanguageTagHitbox(rect, region, langCode));
+            cursorX += w + 4.0;
+        }
     }
 
     private void DrawDeleteButton(DrawingContext context, Point topRight)
@@ -250,7 +337,6 @@ public sealed class RegionOverlayControl : Control
             context.DrawLine(rubberPen, ToControl(last.Position, sx, sy), ToControl(target, sx, sy));
         }
 
-        // Draw handles and anchor nodes
         for (var i = 0; i < PenAnchors.Count; i++)
         {
             var a = PenAnchors[i];
@@ -272,10 +358,6 @@ public sealed class RegionOverlayControl : Control
         }
     }
 
-    /// <summary>
-    /// Converts a closed sequence of <see cref="PenAnchor"/>s (mixing sharp polygon corners
-    /// and smooth cubic Bézier segments) into a high-fidelity <see cref="PolygonShape"/>.
-    /// </summary>
     public static PolygonShape SamplePenPathToPolygon(IReadOnlyList<PenAnchor> anchors, int samplesPerCurve = 12)
     {
         var points = new List<Point2D>();
@@ -320,7 +402,7 @@ public sealed class RegionOverlayControl : Control
 
         var formatted = new FormattedText(
             id,
-            System.Globalization.CultureInfo.InvariantCulture,
+            CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight,
             new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Bold),
             11,
@@ -338,7 +420,13 @@ public sealed class RegionOverlayControl : Control
         context.DrawText(formatted, new Point(bx + padX, by + padY));
     }
 
-    private static Geometry? BuildGeometry(RegionShape shape, double sx, double sy, out Point topLeft, out Point topRight)
+    private static Geometry? BuildGeometry(
+        RegionShape shape,
+        double sx,
+        double sy,
+        out Point topLeft,
+        out Point topRight,
+        out Point bottomLeft)
     {
         switch (shape)
         {
@@ -347,6 +435,7 @@ public sealed class RegionOverlayControl : Control
                 var rect = new Rect(r.X * sx, r.Y * sy, r.Width * sx, r.Height * sy);
                 topLeft = rect.TopLeft;
                 topRight = rect.TopRight;
+                bottomLeft = rect.BottomLeft;
                 return new RectangleGeometry(rect);
             }
             case EllipseShape e:
@@ -354,18 +443,19 @@ public sealed class RegionOverlayControl : Control
                 var rect = new Rect((e.Cx - e.Rx) * sx, (e.Cy - e.Ry) * sy, e.Rx * 2 * sx, e.Ry * 2 * sy);
                 topLeft = rect.TopLeft;
                 topRight = rect.TopRight;
+                bottomLeft = rect.BottomLeft;
                 return new EllipseGeometry(rect);
             }
             case PolygonShape p when p.Points.Count >= 3:
             {
                 var geo = new StreamGeometry();
-                double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue;
+                double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
                 using (var ctx = geo.Open())
                 {
                     var first = new Point(p.Points[0].X * sx, p.Points[0].Y * sy);
                     ctx.BeginFigure(first, isFilled: false);
                     minX = maxX = first.X;
-                    minY = first.Y;
+                    minY = maxY = first.Y;
 
                     for (var i = 1; i < p.Points.Count; i++)
                     {
@@ -374,16 +464,19 @@ public sealed class RegionOverlayControl : Control
                         if (pt.X < minX) minX = pt.X;
                         if (pt.X > maxX) maxX = pt.X;
                         if (pt.Y < minY) minY = pt.Y;
+                        if (pt.Y > maxY) maxY = pt.Y;
                     }
                     ctx.EndFigure(isClosed: true);
                 }
                 topLeft = new Point(minX, minY);
                 topRight = new Point(maxX, minY);
+                bottomLeft = new Point(minX, maxY);
                 return geo;
             }
             default:
                 topLeft = default;
                 topRight = default;
+                bottomLeft = default;
                 return null;
         }
     }

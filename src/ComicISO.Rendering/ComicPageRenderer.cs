@@ -25,6 +25,12 @@ public sealed class RenderOptions
     /// Optional forced font family override (e.g., dyslexia-friendly font in Reader).
     /// </summary>
     public string? OverrideFontFamily { get; set; }
+
+    /// <summary>
+    /// Optional per-region locale entry resolver (used in Editor mode so individual bubbles
+    /// on the same page can be previewed in different languages simultaneously).
+    /// </summary>
+    public Func<string, LocaleEntry?>? ResolveLocaleEntry { get; set; }
 }
 
 /// <summary>
@@ -115,7 +121,12 @@ public sealed class ComicPageRenderer
         // 2. Render regions sorted by ZIndex
         foreach (var region in pageLayout.Regions.OrderBy(r => r.ZIndex))
         {
-            entriesByRegion.TryGetValue(region.Id, out var localeEntry);
+            LocaleEntry? localeEntry;
+            if (options.ResolveLocaleEntry is not null)
+                localeEntry = options.ResolveLocaleEntry(region.Id);
+            else
+                entriesByRegion.TryGetValue(region.Id, out localeEntry);
+
             TextStyle? style = null;
             if (!string.IsNullOrWhiteSpace(region.StyleId))
                 stylesById.TryGetValue(region.StyleId, out style);

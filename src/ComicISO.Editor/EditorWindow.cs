@@ -93,9 +93,10 @@ public sealed class EditorWindow : Window
     private ComicPackage _package = CreateBlankPackage();
     private Dictionary<string, byte[]> _originalPages = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _cleanedRegionIds = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _regionDisplayLanguages = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<RegionType, string> _typeFontPresets = EditorSessionManager.CreateDefaultTypeFontPresets();
     private TranslationSettings _translationSettings = ComicTranslator.LoadSettings();
-    private bool _autoTranslateNewBubbles = true;
+    private bool _autoTranslateNewBubbles = false; // Language tags below each bubble translate on-click cleanly!
 
     private int _currentPageIndex;
     private string _currentLanguage = "it";
@@ -358,7 +359,12 @@ public sealed class EditorWindow : Window
         _regionOverlay = new RegionOverlayControl
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = LayoutVerticalAlignment.Stretch
+            VerticalAlignment = LayoutVerticalAlignment.Stretch,
+            HasTextForLanguage = (regionId, langCode) =>
+                _package.Locales.TryGetValue(langCode, out var loc) &&
+                loc.Entries.Any(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(e.Content)),
+            GetDisplayedLanguage = regionId =>
+                _regionDisplayLanguages.TryGetValue(regionId, out var lang) ? lang : _currentLanguage
         };
 
         _canvasHost = new Grid
@@ -979,6 +985,7 @@ public sealed class EditorWindow : Window
     private void SwitchLanguage(string code)
     {
         _currentLanguage = code;
+        _regionDisplayLanguages.Clear(); // Global switch updates all bubbles to the chosen language
         RebuildLanguageMenu();
         LoadSelectedRegionIntoInspector();
         RenderCurrentPage();
@@ -1018,6 +1025,7 @@ public sealed class EditorWindow : Window
 
         if (!preserveCleanedSet)
             _cleanedRegionIds.Clear();
+        _regionDisplayLanguages.Clear();
 
         _currentPageIndex = 0;
         _selectedRegion = null;
@@ -1269,6 +1277,12 @@ public sealed class EditorWindow : Window
         _regionOverlay.SpinnerPhase = phase;
         if (position.HasValue)
             _regionOverlay.SpinnerPosition = position.Value;
+
+        // Hide crosshair cursor while spinning so the user clearly sees an operation is in progress
+        _canvasImage.Cursor = phase == PointerSpinnerPhase.None
+            ? new Cursor(StandardCursorType.Cross)
+            : new Cursor(StandardCursorType.None);
+
         _regionOverlay.InvalidateVisual();
     }
 
@@ -1285,6 +1299,13 @@ public sealed class EditorWindow : Window
             if (_regionOverlay.HitTestDeleteButton(overlayPos))
             {
                 await DeleteSelectedRegionAsync();
+                e.Handled = true;
+                return;
+            }
+
+            if (_regionOverlay.HitTestLanguageTag(overlayPos, out var tagRegion, out var tagLang) && tagRegion is not null)
+            {
+                await HandleLanguageTagClickAsync(tagRegion, tagLang, overlayPos);
                 e.Handled = true;
                 return;
             }
@@ -1323,6 +1344,89 @@ public sealed class EditorWindow : Window
             _statusText.Text = $"Canvas error: {ex.Message}";
         }
     }
+
+    private async Task HandleLanguageTagClickAsync(TextRegion region, string langCode, Point overlayPos)
+    {
+        await _operationGate.WaitAsync();
+        try
+        {
+            _selectedRegion = region;
+            _regionDisplayLanguages[region.Id] = langCode;
+
+            var hasText = _package.Locales.TryGetValue(langCode, out var targetLoc) &&
+                          targetLoc.Entries.Any(e => string.Equals(e.RegionId, region.Id, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(e.Content));
+
+            if (!hasText)
+            {
+                // Find any existing language on this region that has text to translate FROM
+                var sourceEntry = _package.Locales
+                    .Where(kv => !string.Equals(kv.Key, langCode, StringComparison.OrdinalIgnoreCase))
+                    .Select(kv => (Lang: kv.Key, Entry: kv.Value.Entries.FirstOrDefault(e =>
+                        string.Equals(e.RegionId, region.Id, StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(e.Content))))
+                    .FirstOrDefault(x => x.Entry is not null);
+
+                if (sourceEntry.Entry is not null)
+                {
+                    SetPointerSpinner(PointerSpinnerPhase.Translating, overlayPos);
+                    SetBusy(true, $"Translating '{region.Id}' ({sourceEntry.Lang} → {langCode})...", indeterminate: true);
+                    try
+                    {
+                        var provider = ComicTranslator.CreateProvider(_translationSettings);
+                        var translated = await provider.TranslateAsync(sourceEntry.Entry.Content, sourceEntry.Lang, langCode);
+                        if (!string.IsNullOrWhiteSpace(translated))
+                            SetRegionTextForLanguage(region.Id, langCode, translated);
+                    }
+                    catch (Exception ex)
+                    {
+                        _statusText.Text = $"Translation error: {ex.Message}";
+                    }
+                    finally
+                    {
+                        SetPointerSpinner(PointerSpinnerPhase.None);
+                        SetBusy(false);
+                    }
+                }
+            }
+
+            LoadSelectedRegionIntoInspector();
+            RenderCurrentPage();
+            _regionTextBox.Focus();
+            _statusText.Text = $"Editing '{region.Id}' in [{langCode.ToUpperInvariant()}] (other bubbles keep their own language).";
+        }
+        finally
+        {
+            _operationGate.Release();
+        }
+    }
+
+    private string GetActiveLanguageForRegion(string regionId) =>
+        _regionDisplayLanguages.TryGetValue(regionId, out var lang) ? lang : _currentLanguage;
+
+    private LocaleEntry? FindLocaleEntryForLanguage(string regionId, string langCode) =>
+        _package.Locales.TryGetValue(langCode, out var locale)
+            ? locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase))
+            : null;
+
+    private LocaleEntry GetOrCreateLocaleEntryForLanguage(string regionId, string langCode)
+    {
+        if (!_package.Locales.TryGetValue(langCode, out var locale))
+        {
+            locale = new ComicLocale { Language = langCode };
+            _package.Locales[langCode] = locale;
+        }
+
+        var entry = locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase));
+        if (entry is null)
+        {
+            entry = new LocaleEntry { RegionId = regionId };
+            locale.Entries.Add(entry);
+        }
+        return entry;
+    }
+
+    private void SetRegionTextForLanguage(string regionId, string langCode, string content) =>
+        GetOrCreateLocaleEntryForLanguage(regionId, langCode).Content = content;
 
     private async Task SmartSelectAtPointAsync(Point2D clickPoint, Point overlayPos)
     {
@@ -1923,6 +2027,8 @@ public sealed class EditorWindow : Window
         _selectedRegion.Id = newId;
         if (_cleanedRegionIds.Remove(oldId))
             _cleanedRegionIds.Add(newId);
+        if (_regionDisplayLanguages.Remove(oldId, out var dispLang))
+            _regionDisplayLanguages[newId] = dispLang;
 
         foreach (var locale in _package.Locales.Values)
         {
@@ -2030,29 +2136,13 @@ public sealed class EditorWindow : Window
     }
 
     private LocaleEntry? FindLocaleEntry(string regionId) =>
-        _package.Locales.TryGetValue(_currentLanguage, out var locale)
-            ? locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase))
-            : null;
+        FindLocaleEntryForLanguage(regionId, GetActiveLanguageForRegion(regionId));
 
-    private LocaleEntry GetOrCreateLocaleEntry(string regionId)
-    {
-        if (!_package.Locales.TryGetValue(_currentLanguage, out var locale))
-        {
-            locale = new ComicLocale { Language = _currentLanguage };
-            _package.Locales[_currentLanguage] = locale;
-        }
-
-        var entry = locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase));
-        if (entry is null)
-        {
-            entry = new LocaleEntry { RegionId = regionId };
-            locale.Entries.Add(entry);
-        }
-        return entry;
-    }
+    private LocaleEntry GetOrCreateLocaleEntry(string regionId) =>
+        GetOrCreateLocaleEntryForLanguage(regionId, GetActiveLanguageForRegion(regionId));
 
     private void SetRegionText(string regionId, string content) =>
-        GetOrCreateLocaleEntry(regionId).Content = content;
+        SetRegionTextForLanguage(regionId, GetActiveLanguageForRegion(regionId), content);
 
     private PageLayout? GetOrCreateCurrentPageLayout()
     {
@@ -2113,7 +2203,8 @@ public sealed class EditorWindow : Window
         var options = new ComicRenderOptions
         {
             ShowRegionOutlines = false,
-            HideText = _toggleTextBtn.IsChecked == true
+            HideText = _toggleTextBtn.IsChecked == true,
+            ResolveLocaleEntry = regionId => FindLocaleEntryForLanguage(regionId, GetActiveLanguageForRegion(regionId))
         };
 
         _renderer.RenderPage(canvas, new SKSize(targetW, targetH), artwork, page, pageLayout, _package.Layout, locale, fontCache, options);
@@ -2134,6 +2225,7 @@ public sealed class EditorWindow : Window
         _regionOverlay.PageHeight = page.Height;
         _regionOverlay.Regions = pageLayout?.Regions ?? [];
         _regionOverlay.SelectedRegion = _selectedRegion;
+        _regionOverlay.LanguageCodes = _package.Manifest.Languages.Select(l => l.Code).ToList();
         _regionOverlay.ShowOutlines = _toggleBordersBtn.IsChecked != true;
         _regionOverlay.InvalidateVisual();
     }
