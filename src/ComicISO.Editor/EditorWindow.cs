@@ -69,8 +69,10 @@ public sealed class EditorWindow : Window
     private readonly ComboBox _regionStyleCombo;
     private readonly ComboBox _regionFontCombo;
     private readonly Button _importFontBtn;
-    private readonly NumericUpDown _fontSizeInput;
-    private readonly NumericUpDown _rotationInput;
+    private readonly Slider _fontSizeSlider;
+    private readonly TextBox _fontSizeBox;
+    private readonly Slider _rotationSlider;
+    private readonly TextBox _rotationBox;
     private readonly CheckBox _autoFitCheck;
     private readonly TextBox _regionTextBox;
     private readonly Button _ocrAndCleanBtn;
@@ -326,23 +328,105 @@ public sealed class EditorWindow : Window
         };
         _importFontBtn.Click += async (_, _) => await ImportCustomFontAsync();
 
-        _fontSizeInput = new NumericUpDown { Minimum = 0, Maximum = 240, Increment = 2, Value = 0 };
-        _fontSizeInput.ValueChanged += (_, _) =>
+        _fontSizeSlider = new Slider
         {
-            if (_suppressUiEvents || _selectedRegion is null) return;
+            Minimum = 0,
+            Maximum = 200,
+            Value = 0,
+            VerticalAlignment = LayoutVerticalAlignment.Center
+        };
+        _fontSizeBox = new TextBox
+        {
+            Width = 58,
+            Text = "0",
+            VerticalAlignment = LayoutVerticalAlignment.Center
+        };
+        _fontSizeSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != RangeBase.ValueProperty || _suppressUiEvents || _selectedRegion is null)
+                return;
+
+            var rounded = Math.Round(_fontSizeSlider.Value);
+            _suppressUiEvents = true;
+            try { _fontSizeBox.Text = rounded.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+            finally { _suppressUiEvents = false; }
+
             var entry = GetOrCreateLocaleEntry(_selectedRegion.Id);
-            var val = (double)(_fontSizeInput.Value ?? 0);
+            entry.FontSize = rounded > 0 ? rounded : null;
+            RenderCurrentPage();
+        };
+        _fontSizeBox.TextChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _selectedRegion is null)
+                return;
+
+            if (!double.TryParse(_fontSizeBox.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var val))
+                return;
+
+            val = Math.Max(0, val);
+            _suppressUiEvents = true;
+            try { _fontSizeSlider.Value = Math.Clamp(val, _fontSizeSlider.Minimum, _fontSizeSlider.Maximum); }
+            finally { _suppressUiEvents = false; }
+
+            var entry = GetOrCreateLocaleEntry(_selectedRegion.Id);
             entry.FontSize = val > 0 ? val : null;
             RenderCurrentPage();
         };
 
-        _rotationInput = new NumericUpDown { Minimum = -180, Maximum = 180, Increment = 1, Value = 0 };
-        _rotationInput.ValueChanged += (_, _) =>
+        var fontSizeRow = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(_fontSizeBox, Dock.Right);
+        _fontSizeBox.Margin = new Thickness(8, 0, 0, 0);
+        fontSizeRow.Children.Add(_fontSizeBox);
+        fontSizeRow.Children.Add(_fontSizeSlider);
+
+        _rotationSlider = new Slider
         {
-            if (_suppressUiEvents || _selectedRegion is null) return;
-            _selectedRegion.Rotation = (double)(_rotationInput.Value ?? 0);
+            Minimum = -180,
+            Maximum = 180,
+            Value = 0,
+            VerticalAlignment = LayoutVerticalAlignment.Center
+        };
+        _rotationBox = new TextBox
+        {
+            Width = 58,
+            Text = "0",
+            VerticalAlignment = LayoutVerticalAlignment.Center
+        };
+        _rotationSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != RangeBase.ValueProperty || _suppressUiEvents || _selectedRegion is null)
+                return;
+
+            var rounded = Math.Round(_rotationSlider.Value);
+            _suppressUiEvents = true;
+            try { _rotationBox.Text = rounded.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+            finally { _suppressUiEvents = false; }
+
+            _selectedRegion.Rotation = rounded;
             RenderCurrentPage();
         };
+        _rotationBox.TextChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _selectedRegion is null)
+                return;
+
+            if (!double.TryParse(_rotationBox.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var val))
+                return;
+
+            val = Math.Clamp(val, -180, 180);
+            _suppressUiEvents = true;
+            try { _rotationSlider.Value = val; }
+            finally { _suppressUiEvents = false; }
+
+            _selectedRegion.Rotation = val;
+            RenderCurrentPage();
+        };
+
+        var rotationRow = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(_rotationBox, Dock.Right);
+        _rotationBox.Margin = new Thickness(8, 0, 0, 0);
+        rotationRow.Children.Add(_rotationBox);
+        rotationRow.Children.Add(_rotationSlider);
 
         _autoFitCheck = new CheckBox { Content = "Auto-fit text in bubble", IsChecked = true };
         _autoFitCheck.IsCheckedChanged += (_, _) =>
@@ -413,9 +497,9 @@ public sealed class EditorWindow : Window
                 _regionFontCombo,
                 _importFontBtn,
                 new TextBlock { Text = "Font Size (0 = style default)", FontSize = 12, Foreground = Brushes.LightGray },
-                _fontSizeInput,
+                fontSizeRow,
                 new TextBlock { Text = "Rotation (°)", FontSize = 12, Foreground = Brushes.LightGray },
-                _rotationInput,
+                rotationRow,
                 _autoFitCheck,
                 new TextBlock { Text = "Localized Text", FontSize = 12, Foreground = Brushes.LightGray },
                 _regionTextBox,
@@ -917,8 +1001,10 @@ public sealed class EditorWindow : Window
             _regionTypeCombo.IsEnabled = hasRegion;
             _regionStyleCombo.IsEnabled = hasRegion;
             _regionFontCombo.IsEnabled = hasRegion;
-            _fontSizeInput.IsEnabled = hasRegion;
-            _rotationInput.IsEnabled = hasRegion;
+            _fontSizeSlider.IsEnabled = hasRegion;
+            _fontSizeBox.IsEnabled = hasRegion;
+            _rotationSlider.IsEnabled = hasRegion;
+            _rotationBox.IsEnabled = hasRegion;
             _autoFitCheck.IsEnabled = hasRegion;
             _regionTextBox.IsEnabled = hasRegion;
             _ocrAndCleanBtn.IsEnabled = hasRegion;
@@ -929,19 +1015,25 @@ public sealed class EditorWindow : Window
             {
                 _regionIdBox.Text = string.Empty;
                 _regionTextBox.Text = string.Empty;
-                _fontSizeInput.Value = 0;
+                _fontSizeSlider.Value = 0;
+                _fontSizeBox.Text = "0";
+                _rotationSlider.Value = 0;
+                _rotationBox.Text = "0";
                 return;
             }
 
             _regionIdBox.Text = _selectedRegion.Id;
             _regionTypeCombo.SelectedItem = _selectedRegion.Type;
             _regionStyleCombo.SelectedItem = _selectedRegion.StyleId;
-            _rotationInput.Value = (decimal)_selectedRegion.Rotation;
+            _rotationSlider.Value = Math.Clamp(_selectedRegion.Rotation, -180, 180);
+            _rotationBox.Text = Math.Round(_selectedRegion.Rotation).ToString(System.Globalization.CultureInfo.InvariantCulture);
             _autoFitCheck.IsChecked = _selectedRegion.AutoFit;
 
             var entry = FindLocaleEntry(_selectedRegion.Id);
             _regionTextBox.Text = entry?.Content ?? string.Empty;
-            _fontSizeInput.Value = (decimal)(entry?.FontSize ?? 0);
+            var fontSizeVal = entry?.FontSize ?? 0;
+            _fontSizeSlider.Value = Math.Clamp(fontSizeVal, _fontSizeSlider.Minimum, _fontSizeSlider.Maximum);
+            _fontSizeBox.Text = Math.Round(fontSizeVal).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
             if (_regionFontCombo.ItemsSource is IEnumerable<FontChoice> choices)
             {
