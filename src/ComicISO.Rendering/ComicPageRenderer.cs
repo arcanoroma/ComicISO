@@ -146,12 +146,9 @@ public sealed class ComicPageRenderer
         if (offsetX != 0 || offsetY != 0)
             canvas.Translate(offsetX, offsetY);
 
-        if (MathF.Abs(rotation) > 0.001f)
-            canvas.RotateDegrees(rotation, bounds.MidX, bounds.MidY);
-
         using var shapePath = ShapeGeometry.CreatePath(region.Shape);
 
-        // Optional region background fill
+        // Optional region background fill (never rotated — stays pinned to the bubble contour)
         if (region.Background is not null)
         {
             var bgColor = ParseColor(region.Background.Color, SKColors.White);
@@ -165,7 +162,7 @@ public sealed class ComicPageRenderer
             canvas.DrawPath(shapePath, bgPaint);
         }
 
-        // Optional debug / editor outline
+        // Optional debug / editor outline (never rotated)
         if (options.ShowRegionOutlines)
         {
             using var outlinePaint = new SKPaint
@@ -181,9 +178,14 @@ public sealed class ComicPageRenderer
         if (localeEntry is not null && !string.IsNullOrWhiteSpace(localeEntry.Content))
         {
             var fontId = localeEntry.FontId ?? baseStyle.FontId;
-            var baseFontSize = (float)((localeEntry.FontSize ?? baseStyle.FontSize) * options.FontScale);
-            var minFontSize = (float)((baseStyle.MinFontSize ?? Math.Max(8, baseStyle.FontSize * 0.45)) * options.FontScale);
-            var maxFontSize = (float)((baseStyle.MaxFontSize ?? baseStyle.FontSize * 1.25) * options.FontScale);
+            var hasExplicitSize = localeEntry.FontSize is > 0;
+            var baseFontSize = (float)((hasExplicitSize ? localeEntry.FontSize!.Value : baseStyle.FontSize) * options.FontScale);
+            var minFontSize = hasExplicitSize
+                ? MathF.Min(baseFontSize, 8f)
+                : (float)((baseStyle.MinFontSize ?? Math.Max(8, baseStyle.FontSize * 0.40)) * options.FontScale);
+            var maxFontSize = hasExplicitSize
+                ? baseFontSize
+                : (float)((baseStyle.MaxFontSize ?? Math.Max(baseStyle.FontSize * 1.5, bounds.Height * 0.28)) * options.FontScale);
 
             var spans = RichTextParser.Parse(localeEntry.Content, baseStyle.Bold, baseStyle.Italic);
             if (baseStyle.Uppercase)
@@ -196,7 +198,14 @@ public sealed class ComicPageRenderer
                 : baseFontSize;
 
             var lines = LayoutLines(region, baseStyle, spans, fontId, chosenSize, fontCache, options);
+
+            // Rotate ONLY the text around the bubble center, never the contour
+            canvas.Save();
+            if (MathF.Abs(rotation) > 0.001f)
+                canvas.RotateDegrees(rotation, bounds.MidX, bounds.MidY);
+
             DrawLines(canvas, region, bounds, baseStyle, lines, chosenSize, fontCache, fontId, options);
+            canvas.Restore();
         }
 
         canvas.Restore();

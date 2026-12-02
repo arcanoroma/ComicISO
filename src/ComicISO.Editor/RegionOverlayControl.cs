@@ -64,12 +64,12 @@ public sealed class RegionOverlayControl : Control
         foreach (var region in Regions)
         {
             var isSelected = ReferenceEquals(region, SelectedRegion);
-            DrawShape(context, region.Shape, scaleX, scaleY, region.Rotation, darkBacking, isSelected ? selectedAnts : normalAnts, region.Id, isSelected);
+            DrawShape(context, region.Shape, scaleX, scaleY, darkBacking, isSelected ? selectedAnts : normalAnts, region.Id, isSelected);
         }
 
         if (PreviewShape is not null)
         {
-            DrawShape(context, PreviewShape, scaleX, scaleY, 0, darkBacking, previewAnts, label: null, isSelected: false);
+            DrawShape(context, PreviewShape, scaleX, scaleY, darkBacking, previewAnts, label: null, isSelected: false);
         }
     }
 
@@ -78,33 +78,18 @@ public sealed class RegionOverlayControl : Control
         RegionShape shape,
         double scaleX,
         double scaleY,
-        double rotationDegrees,
         Pen backingPen,
         Pen antsPen,
         string? label,
         bool isSelected)
     {
-        var geometry = BuildGeometry(shape, scaleX, scaleY, out var center, out var topLeft);
+        var geometry = BuildGeometry(shape, scaleX, scaleY, out _, out var topLeft);
         if (geometry is null)
             return;
 
-        if (Math.Abs(rotationDegrees) > 0.01)
-        {
-            var rad = rotationDegrees * Math.PI / 180.0;
-            var transform = Matrix.CreateTranslation(-center.X, -center.Y)
-                            * Matrix.CreateRotation(rad)
-                            * Matrix.CreateTranslation(center.X, center.Y);
-            using (context.PushTransform(transform))
-            {
-                context.DrawGeometry(null, backingPen, geometry);
-                context.DrawGeometry(null, antsPen, geometry);
-            }
-        }
-        else
-        {
-            context.DrawGeometry(null, backingPen, geometry);
-            context.DrawGeometry(null, antsPen, geometry);
-        }
+        // Contours stay pinned to the bubble artwork; rotation applies ONLY to text.
+        context.DrawGeometry(null, backingPen, geometry);
+        context.DrawGeometry(null, antsPen, geometry);
 
         if (!string.IsNullOrWhiteSpace(label))
             DrawIdBadge(context, label, topLeft, isSelected);

@@ -129,7 +129,10 @@ public static class ComicImporter
         }
 
         if (package.Manifest.Pages.Count > 0)
+        {
             package.Manifest.Metadata.CoverPage = package.Manifest.Pages[0].Id;
+            ScaleDefaultStylesToPageHeight(package);
+        }
 
         return package;
     }
@@ -162,7 +165,10 @@ public static class ComicImporter
         }
 
         if (package.Manifest.Pages.Count > 0)
+        {
             package.Manifest.Metadata.CoverPage = package.Manifest.Pages[0].Id;
+            ScaleDefaultStylesToPageHeight(package);
+        }
 
         return package;
     }
@@ -190,9 +196,31 @@ public static class ComicImporter
         }
 
         if (package.Manifest.Pages.Count > 0)
+        {
             package.Manifest.Metadata.CoverPage = package.Manifest.Pages[0].Id;
+            ScaleDefaultStylesToPageHeight(package);
+        }
 
         return package;
+    }
+
+    private static void ScaleDefaultStylesToPageHeight(ComicPackage package)
+    {
+        var avgHeight = package.Manifest.Pages.Average(p => (double)p.Height);
+        if (avgHeight <= 0)
+            return;
+
+        var scale = Math.Clamp(avgHeight / 1400.0, 0.75, 4.0);
+        foreach (var style in package.Layout.Styles)
+        {
+            style.FontSize = Math.Round(style.FontSize * scale);
+            if (style.MinFontSize.HasValue)
+                style.MinFontSize = Math.Round(style.MinFontSize.Value * scale);
+            if (style.MaxFontSize.HasValue)
+                style.MaxFontSize = Math.Round(style.MaxFontSize.Value * scale);
+            if (style.StrokeWidth.HasValue)
+                style.StrokeWidth = Math.Round(style.StrokeWidth.Value * scale, 1);
+        }
     }
 
     private static ComicPackage CreatePackageShell(string title, ImportOptions options)
