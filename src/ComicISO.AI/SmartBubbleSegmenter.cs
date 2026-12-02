@@ -14,20 +14,17 @@ public interface IPointBubbleSegmenter
 }
 
 /// <summary>
-/// Interactive "Smart Click" comic bubble segmenter.
-/// Given a single click inside any speech bubble, rectangular caption, or thought cloud
-/// (even if the click lands directly on a black letter), snaps to the bubble's uniform
-/// background, floods to the dark outline, fills interior text holes, and extracts the exact contour.
+/// Interactive "Smart Click" / Magic Wand comic bubble segmenter running at FULL NATIVE RESOLUTION
+/// for razor-sharp contour precision on both wide thin captions and organic speech/thought bubbles.
+/// Erodes inward by just 2 native pixels so the black border is never touched while 100% of text is captured.
 /// </summary>
 public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
 {
     private readonly int _colorTolerance;
-    private readonly int _maxWorkingDimension;
 
-    public SmartBubbleSegmenter(int colorTolerance = 28, int maxWorkingDimension = 800)
+    public SmartBubbleSegmenter(int colorTolerance = 32)
     {
         _colorTolerance = colorTolerance;
-        _maxWorkingDimension = maxWorkingDimension;
     }
 
     public DetectedBubble? SegmentAtPoint(byte[] pageImageBytes, Point2D clickPoint)
@@ -41,30 +38,25 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
         if (decoded is null || decoded.Width <= 0 || decoded.Height <= 0)
             return null;
 
-        var origW = decoded.Width;
-        var origH = decoded.Height;
-        var scale = MathF.Min(1f, (float)_maxWorkingDimension / Math.Max(origW, origH));
-        var workW = Math.Max(1, (int)MathF.Round(origW * scale));
-        var workH = Math.Max(1, (int)MathF.Round(origH * scale));
+        var w = decoded.Width;
+        var h = decoded.Height;
+        var startX = Math.Clamp((int)Math.Round(clickPoint.X), 0, w - 1);
+        var startY = Math.Clamp((int)Math.Round(clickPoint.Y), 0, h - 1);
 
-        var startX = Math.Clamp((int)Math.Round(clickPoint.X * scale), 0, workW - 1);
-        var startY = Math.Clamp((int)Math.Round(clickPoint.Y * scale), 0, workH - 1);
-
-        using var workingBitmap = DownscaleBitmap(decoded, workW, workH);
-        var pixels = workingBitmap.Pixels;
+        var pixels = decoded.Pixels;
 
         // If the user clicked directly on dark lettering ink, snap to the nearest bright background pixel nearby
-        if (!TryFindSeedPixel(pixels, workW, workH, startX, startY, out var seedX, out var seedY))
+        if (!TryFindSeedPixel(pixels, w, h, startX, startY, out var seedX, out var seedY))
             return null;
 
-        var seedColor = pixels[seedY * workW + seedX];
+        var seedColor = pixels[seedY * w + seedX];
         var seedLum = Luminance(seedColor);
 
-        var visited = new bool[workW * workH];
-        var queue = new Queue<int>(1024);
-        var component = new List<int>(1024);
+        var visited = new bool[w * h];
+        var queue = new Queue<int>(4096);
+        var component = new List<int>(4096);
 
-        var seedIdx = seedY * workW + seedX;
+        var seedIdx = seedY * w + seedX;
         visited[seedIdx] = true;
         queue.Enqueue(seedIdx);
 
@@ -72,7 +64,7 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
         var maxX = seedX;
         var minY = seedY;
         var maxY = seedY;
-        var maxAllowedPixels = (int)(workW * workH * 0.40);
+        var maxAllowedPixels = (int)(w * h * 0.45);
 
         while (queue.Count > 0)
         {
@@ -81,17 +73,17 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
             if (component.Count > maxAllowedPixels)
                 return null; // Leaked into full-page background
 
-            var cx = idx % workW;
-            var cy = idx / workW;
+            var cx = idx % w;
+            var cy = idx / w;
             if (cx < minX) minX = cx;
             if (cx > maxX) maxX = cx;
             if (cy < minY) minY = cy;
             if (cy > maxY) maxY = cy;
 
             TryEnqueue(idx - 1, cx > 0);
-            TryEnqueue(idx + 1, cx < workW - 1);
-            TryEnqueue(idx - workW, cy > 0);
-            TryEnqueue(idx + workW, cy < workH - 1);
+            TryEnqueue(idx + 1, cx < w - 1);
+            TryEnqueue(idx - w, cy > 0);
+            TryEnqueue(idx + w, cy < h - 1);
 
             void TryEnqueue(int nIdx, bool inBounds)
             {
@@ -102,7 +94,7 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
                 if (Math.Abs(nc.Red - seedColor.Red) <= _colorTolerance &&
                     Math.Abs(nc.Green - seedColor.Green) <= _colorTolerance &&
                     Math.Abs(nc.Blue - seedColor.Blue) <= _colorTolerance &&
-                    Math.Abs(Luminance(nc) - seedLum) <= _colorTolerance * 1.2)
+                    Math.Abs(Luminance(nc) - seedLum) <= _colorTolerance * 1.25)
                 {
                     visited[nIdx] = true;
                     queue.Enqueue(nIdx);
@@ -112,102 +104,61 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
 
         var boxW = maxX - minX + 1;
         var boxH = maxY - minY + 1;
-        if (boxW < 10 || boxH < 10)
+        if (boxW < 14 || boxH < 14)
             return null;
 
-        // Fill interior holes (letters inside the bubble)
+        // Fill interior holes (letters inside the bubble/caption) at full native resolution
         var localMask = new bool[boxW * boxH];
         foreach (var idx in component)
         {
-            var lx = (idx % workW) - minX;
-            var ly = (idx / workW) - minY;
+            var lx = (idx % w) - minX;
+            var ly = (idx / w) - minY;
             localMask[ly * boxW + lx] = true;
         }
 
         var filledMask = FillHoles(localMask, boxW, boxH);
-
-        // Erode mask inward by 2px so the traced contour stays safely inside the white interior
-        // and NEVER encroaches on the artist's precious black bubble outline.
-        var safeMask = ErodeMask(filledMask, boxW, boxH, radius: 2);
-        var activeMask = CountTrue(safeMask) >= 36 ? safeMask : filledMask;
-
-        var filledCount = CountTrue(activeMask);
+        var filledCount = CountTrue(filledMask);
         var fillRatio = (float)filledCount / (boxW * boxH);
-        var invScaleX = (double)origW / workW;
-        var invScaleY = (double)origH / workH;
 
         RegionShape shape;
         RegionType suggestedType;
 
-        if (fillRatio >= 0.85f)
+        if (fillRatio >= 0.88f)
         {
-            var insetX = Math.Min(6.0, boxW * invScaleX * 0.035);
-            var insetY = Math.Min(6.0, boxH * invScaleY * 0.035);
+            // Crisp rectangular caption / speech box: inset by just 2 native pixels from the inner white edge
+            // so the black frame is untouched while every single letter & descender is cleanly enclosed!
+            const double safeInset = 2.0;
             shape = new RectShape(
-                minX * invScaleX + insetX,
-                minY * invScaleY + insetY,
-                Math.Max(10, boxW * invScaleX - 2 * insetX),
-                Math.Max(10, boxH * invScaleY - 2 * insetY));
+                minX + safeInset,
+                minY + safeInset,
+                Math.Max(10, boxW - 2 * safeInset),
+                Math.Max(10, boxH - 2 * safeInset));
             suggestedType = RegionType.Caption;
         }
         else
         {
-            var contour = ExtractContourPolygon(activeMask, boxW, boxH, minX, minY, invScaleX, invScaleY);
+            // Organic speech bubble, ellipse, or thought cloud: erode by 2 native pixels inward
+            var safeMask = ErodeMask(filledMask, boxW, boxH, radius: 2);
+            var activeMask = CountTrue(safeMask) >= 64 ? safeMask : filledMask;
+            var contour = ExtractContourPolygon(activeMask, boxW, boxH, minX, minY);
             shape = contour.Count >= 4
                 ? new PolygonShape(contour)
-                : new RectShape(minX * invScaleX + 4, minY * invScaleY + 4, Math.Max(10, boxW * invScaleX - 8), Math.Max(10, boxH * invScaleY - 8));
+                : new RectShape(minX + 2, minY + 2, Math.Max(10, boxW - 4), Math.Max(10, boxH - 4));
             suggestedType = RegionType.Speech;
         }
 
-        return new DetectedBubble(shape, suggestedType, 0.95f);
-    }
-
-    private static bool[] ErodeMask(bool[] mask, int w, int h, int radius)
-    {
-        var result = new bool[w * h];
-        for (var y = radius; y < h - radius; y++)
-        {
-            for (var x = radius; x < w - radius; x++)
-            {
-                if (!mask[y * w + x])
-                    continue;
-
-                var keep = true;
-                for (var dy = -radius; dy <= radius && keep; dy++)
-                {
-                    var row = (y + dy) * w;
-                    for (var dx = -radius; dx <= radius; dx++)
-                    {
-                        if (!mask[row + x + dx])
-                        {
-                            keep = false;
-                            break;
-                        }
-                    }
-                }
-                result[y * w + x] = keep;
-            }
-        }
-        return result;
-    }
-
-    private static int CountTrue(bool[] mask)
-    {
-        var count = 0;
-        for (var i = 0; i < mask.Length; i++)
-            if (mask[i]) count++;
-        return count;
+        return new DetectedBubble(shape, suggestedType, 0.96f);
     }
 
     private static bool TryFindSeedPixel(SKColor[] pixels, int w, int h, int startX, int startY, out int seedX, out int seedY)
     {
         seedX = startX;
         seedY = startY;
-        if (Luminance(pixels[startY * w + startX]) >= 135)
+        if (Luminance(pixels[startY * w + startX]) >= 145)
             return true;
 
-        // Spiral outward up to 16px to escape a dark letter stroke
-        for (var radius = 1; radius <= 16; radius++)
+        // Spiral outward up to 24 native pixels to escape a dark letter stroke
+        for (var radius = 1; radius <= 24; radius++)
         {
             for (var dy = -radius; dy <= radius; dy++)
             {
@@ -221,7 +172,7 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
                     if (nx < 0 || ny < 0 || nx >= w || ny >= h)
                         continue;
 
-                    if (Luminance(pixels[ny * w + nx]) >= 145)
+                    if (Luminance(pixels[ny * w + nx]) >= 155)
                     {
                         seedX = nx;
                         seedY = ny;
@@ -231,7 +182,7 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
             }
         }
 
-        return true; // Fall back to the clicked pixel itself (supports dark/colored bubbles too)
+        return true;
     }
 
     private static bool[] FillHoles(bool[] mask, int w, int h)
@@ -279,16 +230,51 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
         return filled;
     }
 
+    private static bool[] ErodeMask(bool[] mask, int w, int h, int radius)
+    {
+        var result = new bool[w * h];
+        for (var y = radius; y < h - radius; y++)
+        {
+            for (var x = radius; x < w - radius; x++)
+            {
+                if (!mask[y * w + x])
+                    continue;
+
+                var keep = true;
+                for (var dy = -radius; dy <= radius && keep; dy++)
+                {
+                    var row = (y + dy) * w;
+                    for (var dx = -radius; dx <= radius; dx++)
+                    {
+                        if (!mask[row + x + dx])
+                        {
+                            keep = false;
+                            break;
+                        }
+                    }
+                }
+                result[y * w + x] = keep;
+            }
+        }
+        return result;
+    }
+
+    private static int CountTrue(bool[] mask)
+    {
+        var count = 0;
+        for (var i = 0; i < mask.Length; i++)
+            if (mask[i]) count++;
+        return count;
+    }
+
     private static List<Point2D> ExtractContourPolygon(
         bool[] filledMask,
         int boxW,
         int boxH,
         int minX,
-        int minY,
-        double invScaleX,
-        double invScaleY)
+        int minY)
     {
-        var slices = Math.Clamp(boxH / 4, 10, 28);
+        var slices = Math.Clamp(boxH / 8, 12, 32);
         var leftEdge = new List<Point2D>(slices);
         var rightEdge = new List<Point2D>(slices);
 
@@ -311,9 +297,9 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
 
             if (firstX >= 0 && lastX > firstX)
             {
-                var py = (minY + ly) * invScaleY;
-                leftEdge.Add(new Point2D((minX + firstX) * invScaleX, py));
-                rightEdge.Add(new Point2D((minX + lastX) * invScaleX, py));
+                var py = minY + ly;
+                leftEdge.Add(new Point2D(minX + firstX, py));
+                rightEdge.Add(new Point2D(minX + lastX, py));
             }
         }
 
@@ -326,14 +312,4 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
     }
 
     private static double Luminance(SKColor c) => 0.299 * c.Red + 0.587 * c.Green + 0.114 * c.Blue;
-
-    private static SKBitmap DownscaleBitmap(SKBitmap source, int targetW, int targetH)
-    {
-        var info = new SKImageInfo(targetW, targetH, SKColorType.Rgba8888, SKAlphaType.Premul);
-        var resized = new SKBitmap(info);
-        using var canvas = new SKCanvas(resized);
-        using var img = SKImage.FromBitmap(source);
-        canvas.DrawImage(img, new SKRect(0, 0, targetW, targetH), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
-        return resized;
-    }
 }

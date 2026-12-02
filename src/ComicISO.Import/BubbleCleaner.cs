@@ -122,7 +122,9 @@ public sealed class SmartFillBubbleCleaner : IInpaintingProvider
             }
         }
 
-        // Seed flood-fill from every dark pixel right on the shape boundary (touching outside)
+        // Seed flood-fill ONLY from dark pixels inside the shape that are DIRECTLY touching
+        // a dark pixel strictly OUTSIDE the shape (i.e. a real comic border crossing the contour).
+        // Interior letters/descenders grazing the contour edge have white pixels outside, so they are ALWAYS erased!
         var queue = new Queue<int>(256);
         for (var ly = 0; ly < cropH; ly++)
         {
@@ -133,12 +135,13 @@ public sealed class SmartFillBubbleCleaner : IInpaintingProvider
                 if (!insideMask[idx] || !isDark[idx])
                     continue;
 
-                var touchesOutside =
-                    lx == 0 || ly == 0 || lx == cropW - 1 || ly == cropH - 1 ||
-                    !insideMask[idx - 1] || !insideMask[idx + 1] ||
-                    !insideMask[idx - cropW] || !insideMask[idx + cropW];
+                var touchesDarkOutside =
+                    (lx > 0 && !insideMask[idx - 1] && isDark[idx - 1]) ||
+                    (lx < cropW - 1 && !insideMask[idx + 1] && isDark[idx + 1]) ||
+                    (ly > 0 && !insideMask[idx - cropW] && isDark[idx - cropW]) ||
+                    (ly < cropH - 1 && !insideMask[idx + cropW] && isDark[idx + cropW]);
 
-                if (touchesOutside)
+                if (touchesDarkOutside)
                 {
                     protectedMask[idx] = true;
                     queue.Enqueue(idx);

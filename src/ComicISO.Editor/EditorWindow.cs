@@ -1373,7 +1373,7 @@ public sealed class EditorWindow : Window
                 ZIndex = pageLayout.Regions.Count + 1,
                 AutoFit = true,
                 Shape = detected.Shape,
-                Padding = new RegionPadding(10, 14, 10, 14)
+                Padding = ComputeProportionalPadding(detected.Shape)
             };
 
             pageLayout.Regions.Add(region);
@@ -1486,7 +1486,7 @@ public sealed class EditorWindow : Window
                 ZIndex = pageLayout.Regions.Count + 1,
                 AutoFit = true,
                 Shape = shape,
-                Padding = new RegionPadding(10, 14, 10, 14)
+                Padding = ComputeProportionalPadding(shape)
             };
 
             pageLayout.Regions.Add(region);
@@ -1936,6 +1936,14 @@ public sealed class EditorWindow : Window
         RefreshRegionsList();
         RenderCurrentPage();
         _statusText.Text = $"Renamed contour & linked texts from '{oldId}' to '{newId}'.";
+    }
+
+    private static RegionPadding ComputeProportionalPadding(RegionShape shape)
+    {
+        var b = ShapeGeometry.GetBounds(shape);
+        var padY = Math.Clamp(Math.Round(b.Height * 0.06), 3, 12);
+        var padX = Math.Clamp(Math.Round(b.Width * 0.025), 6, 16);
+        return new RegionPadding(padY, padX, padY, padX);
     }
 
     private string GenerateUniqueRegionId(PageLayout pageLayout)
