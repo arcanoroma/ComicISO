@@ -12,6 +12,11 @@ public sealed class RenderOptions
     public bool ShowRegionOutlines { get; set; }
 
     /// <summary>
+    /// When true, renders only the clean comic artwork without dynamic text (for instant before/after comparison).
+    /// </summary>
+    public bool HideText { get; set; }
+
+    /// <summary>
     /// Optional global font scale multiplier (e.g., for reader accessibility).
     /// </summary>
     public double FontScale { get; set; } = 1.0;
@@ -97,7 +102,7 @@ public sealed class ComicPageRenderer
             canvas.DrawImage(artwork, destRect, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear), imgPaint);
         }
 
-        if (pageLayout is null || pageLayout.Regions.Count == 0)
+        if (options.HideText || pageLayout is null || pageLayout.Regions.Count == 0)
         {
             canvas.Restore();
             return;

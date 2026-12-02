@@ -79,7 +79,7 @@ public sealed class ComicAnalysisPipeline
     {
         _detector = detector ?? new HeuristicBubbleDetector();
         _inpaintingProvider = inpaintingProvider ?? new SmartFillBubbleCleaner();
-        _ocrProvider = ocrProvider ?? new OnnxOcrProvider();
+        _ocrProvider = ocrProvider ?? new TesseractOcrProvider();
     }
 
     /// <summary>

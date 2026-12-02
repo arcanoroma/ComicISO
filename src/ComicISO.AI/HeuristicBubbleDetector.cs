@@ -4,44 +4,44 @@ using SkiaSharp;
 namespace ComicISO.AI;
 
 /// <summary>
-/// Built-in zero-dependency speech bubble detector using SkiaSharp connected-component analysis
-/// on a downscaled luminance map. Identifies bright enclosed speech bubbles and caption boxes
-/// without requiring external AI model downloads.
+/// Built-in speech bubble and caption detector using SkiaSharp uniform-color region growing,
+/// interior text-ink verification, and real contour polygon extraction.
+/// Detects rectangular boxes, ellipses, organic speech bubbles, and thought clouds
+/// on any uniform background color (white, cream, yellow, pastel, etc.) that contains lettering.
 /// </summary>
 public sealed class HeuristicBubbleDetector : IBubbleDetector
 {
-    private readonly byte _luminanceThreshold;
+    private readonly byte _minBackgroundLuminance;
+    private readonly int _colorTolerance;
     private readonly int _maxWorkingDimension;
     private readonly float _minAreaRatio;
     private readonly float _maxAreaRatio;
     private readonly float _minAspectRatio;
     private readonly float _maxAspectRatio;
-    private readonly float _minFillRatio;
+    private readonly bool _requireTextInside;
     private readonly bool _excludeBorderTouching;
 
     public HeuristicBubbleDetector(
-        byte luminanceThreshold = 230,
-        int maxWorkingDimension = 512,
-        float minAreaRatio = 0.004f,
-        float maxAreaRatio = 0.25f,
-        float minAspectRatio = 0.35f,
-        float maxAspectRatio = 4.0f,
-        float minFillRatio = 0.38f,
+        byte minBackgroundLuminance = 155,
+        int colorTolerance = 26,
+        int maxWorkingDimension = 640,
+        float minAreaRatio = 0.0025f,
+        float maxAreaRatio = 0.30f,
+        float minAspectRatio = 0.25f,
+        float maxAspectRatio = 6.0f,
+        bool requireTextInside = true,
         bool excludeBorderTouching = true)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxWorkingDimension, 32);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minAreaRatio);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxAreaRatio, minAreaRatio);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minAspectRatio);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxAspectRatio, minAspectRatio);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxWorkingDimension, 64);
 
-        _luminanceThreshold = luminanceThreshold;
+        _minBackgroundLuminance = minBackgroundLuminance;
+        _colorTolerance = colorTolerance;
         _maxWorkingDimension = maxWorkingDimension;
         _minAreaRatio = minAreaRatio;
         _maxAreaRatio = maxAreaRatio;
         _minAspectRatio = minAspectRatio;
         _maxAspectRatio = maxAspectRatio;
-        _minFillRatio = minFillRatio;
+        _requireTextInside = requireTextInside;
         _excludeBorderTouching = excludeBorderTouching;
     }
 
@@ -64,88 +64,83 @@ public sealed class HeuristicBubbleDetector : IBubbleDetector
         var workH = Math.Max(1, (int)MathF.Round(origH * scale));
 
         using var workingBitmap = DownscaleBitmap(decoded, workW, workH);
-        var brightMask = BuildBrightMask(workingBitmap, workW, workH);
+        var pixels = workingBitmap.Pixels;
+        var lum = new byte[workW * workH];
+        for (var i = 0; i < pixels.Length; i++)
+        {
+            var c = pixels[i];
+            lum[i] = (byte)(0.299 * c.Red + 0.587 * c.Green + 0.114 * c.Blue);
+        }
+
         var visited = new bool[workW * workH];
-        var queue = new Queue<int>(256);
+        var queue = new Queue<int>(512);
+        var componentPixels = new List<int>(512);
 
         var totalPixels = (float)(workW * workH);
         var invScaleX = (double)origW / workW;
         var invScaleY = (double)origH / workH;
 
-        var candidates = new List<CandidateBox>();
+        var candidates = new List<CandidateRegion>();
 
-        for (var y = 0; y < workH; y++)
+        for (var y = 1; y < workH - 1; y++)
         {
             var rowOffset = y * workW;
-            for (var x = 0; x < workW; x++)
+            for (var x = 1; x < workW - 1; x++)
             {
                 var startIdx = rowOffset + x;
-                if (!brightMask[startIdx] || visited[startIdx])
+                if (visited[startIdx] || lum[startIdx] < _minBackgroundLuminance)
                     continue;
+
+                var seed = pixels[startIdx];
+                visited[startIdx] = true;
+                queue.Clear();
+                componentPixels.Clear();
+                queue.Enqueue(startIdx);
 
                 var minX = x;
                 var maxX = x;
                 var minY = y;
                 var maxY = y;
-                var pixelCount = 0;
                 var touchesBorder = false;
-
-                visited[startIdx] = true;
-                queue.Enqueue(startIdx);
+                long sumR = 0, sumG = 0, sumB = 0;
 
                 while (queue.Count > 0)
                 {
                     var idx = queue.Dequeue();
+                    componentPixels.Add(idx);
+
+                    var c = pixels[idx];
+                    sumR += c.Red;
+                    sumG += c.Green;
+                    sumB += c.Blue;
+
                     var cx = idx % workW;
                     var cy = idx / workW;
-
-                    pixelCount++;
                     if (cx < minX) minX = cx;
                     if (cx > maxX) maxX = cx;
                     if (cy < minY) minY = cy;
                     if (cy > maxY) maxY = cy;
-
                     if (cx == 0 || cy == 0 || cx == workW - 1 || cy == workH - 1)
                         touchesBorder = true;
 
-                    // 4-connected neighbors
-                    if (cx > 0)
-                    {
-                        var n = idx - 1;
-                        if (brightMask[n] && !visited[n])
-                        {
-                            visited[n] = true;
-                            queue.Enqueue(n);
-                        }
-                    }
+                    // 4-connected uniform-color neighbors
+                    TryEnqueue(idx - 1, cx > 0);
+                    TryEnqueue(idx + 1, cx < workW - 1);
+                    TryEnqueue(idx - workW, cy > 0);
+                    TryEnqueue(idx + workW, cy < workH - 1);
 
-                    if (cx < workW - 1)
+                    void TryEnqueue(int nIdx, bool inBounds)
                     {
-                        var n = idx + 1;
-                        if (brightMask[n] && !visited[n])
-                        {
-                            visited[n] = true;
-                            queue.Enqueue(n);
-                        }
-                    }
+                        if (!inBounds || visited[nIdx] || lum[nIdx] < _minBackgroundLuminance)
+                            return;
 
-                    if (cy > 0)
-                    {
-                        var n = idx - workW;
-                        if (brightMask[n] && !visited[n])
+                        var nc = pixels[nIdx];
+                        if (Math.Abs(nc.Red - seed.Red) <= _colorTolerance &&
+                            Math.Abs(nc.Green - seed.Green) <= _colorTolerance &&
+                            Math.Abs(nc.Blue - seed.Blue) <= _colorTolerance)
                         {
-                            visited[n] = true;
-                            queue.Enqueue(n);
-                        }
-                    }
-
-                    if (cy < workH - 1)
-                    {
-                        var n = idx + workW;
-                        if (brightMask[n] && !visited[n])
-                        {
-                            visited[n] = true;
-                            queue.Enqueue(n);
+                            visited[nIdx] = true;
+                            queue.Enqueue(nIdx);
                         }
                     }
                 }
@@ -155,7 +150,7 @@ public sealed class HeuristicBubbleDetector : IBubbleDetector
 
                 var boxW = maxX - minX + 1;
                 var boxH = maxY - minY + 1;
-                if (boxW < 8 || boxH < 8)
+                if (boxW < 14 || boxH < 10)
                     continue;
 
                 var boxArea = (float)(boxW * boxH);
@@ -163,130 +158,271 @@ public sealed class HeuristicBubbleDetector : IBubbleDetector
                 if (areaRatio < _minAreaRatio || areaRatio > _maxAreaRatio)
                     continue;
 
-                var aspectRatio = (float)boxW / boxH;
-                if (aspectRatio < _minAspectRatio || aspectRatio > _maxAspectRatio)
+                var aspect = (float)boxW / boxH;
+                if (aspect < _minAspectRatio || aspect > _maxAspectRatio)
                     continue;
 
-                var fillRatio = pixelCount / boxArea;
-                if (fillRatio < _minFillRatio)
+                // Build local binary mask of this component and fill interior holes (where dark text sits)
+                var localMask = new bool[boxW * boxH];
+                foreach (var idx in componentPixels)
+                {
+                    var lx = (idx % workW) - minX;
+                    var ly = (idx / workW) - minY;
+                    localMask[ly * boxW + lx] = true;
+                }
+
+                var filledMask = FillHoles(localMask, boxW, boxH);
+                var filledCount = 0;
+                for (var i = 0; i < filledMask.Length; i++)
+                    if (filledMask[i]) filledCount++;
+
+                var fillRatio = filledCount / boxArea;
+                if (fillRatio < 0.35f)
                     continue;
 
-                var rx1 = minX * invScaleX;
-                var ry1 = minY * invScaleY;
-                var rx2 = (maxX + 1) * invScaleX;
-                var ry2 = (maxY + 1) * invScaleY;
+                // Measure dark text ink pixels strictly inside the filled region
+                var bgLum = (0.299 * (sumR / (double)componentPixels.Count)) +
+                            (0.587 * (sumG / (double)componentPixels.Count)) +
+                            (0.114 * (sumB / (double)componentPixels.Count));
 
-                // Very rectangular regions are usually narration captions; rounder ones are speech bubbles.
-                var isCaption = fillRatio >= 0.86f;
-                var type = isCaption ? RegionType.Caption : RegionType.Speech;
-                RegionShape shape = isCaption
-                    ? new RectShape(rx1, ry1, rx2 - rx1, ry2 - ry1)
-                    : new EllipseShape(
-                        (rx1 + rx2) * 0.5,
-                        (ry1 + ry2) * 0.5,
-                        (rx2 - rx1) * 0.5,
-                        (ry2 - ry1) * 0.5);
+                var darkInkCount = 0;
+                var edgeTransitions = 0;
+                var interiorPixels = 0;
 
-                // Score confidence based on how well fill ratio matches an ellipse (~0.785) or caption (~0.95).
-                var targetFill = isCaption ? 0.94f : 0.72f;
-                var fillScore = 1f - MathF.Min(1f, MathF.Abs(fillRatio - targetFill) / 0.5f);
-                var confidence = Math.Clamp(0.50f + 0.42f * fillScore, 0.50f, 0.95f);
+                for (var ly = 2; ly < boxH - 2; ly++)
+                {
+                    var prevDark = false;
+                    for (var lx = 2; lx < boxW - 2; lx++)
+                    {
+                        var lIdx = ly * boxW + lx;
+                        if (!filledMask[lIdx])
+                        {
+                            prevDark = false;
+                            continue;
+                        }
 
-                candidates.Add(new CandidateBox(
-                    (float)rx1,
-                    (float)ry1,
-                    (float)rx2,
-                    (float)ry2,
-                    new DetectedBubble(shape, type, confidence)));
+                        interiorPixels++;
+                        var gIdx = (minY + ly) * workW + (minX + lx);
+                        var isDark = (bgLum - lum[gIdx]) >= 45.0;
+                        if (isDark)
+                            darkInkCount++;
+
+                        if (isDark != prevDark)
+                            edgeTransitions++;
+                        prevDark = isDark;
+                    }
+                }
+
+                var inkRatio = interiorPixels > 0 ? (float)darkInkCount / interiorPixels : 0f;
+
+                if (_requireTextInside && (darkInkCount < 6 || edgeTransitions < 10 || inkRatio < 0.004f || inkRatio > 0.65f))
+                    continue;
+
+                // Classify shape: crisp rectangle vs polygon contour (ellipses, clouds, organic bubbles)
+                var isRectangular = fillRatio >= 0.87f;
+                RegionShape shape;
+                RegionType suggestedType;
+
+                if (isRectangular)
+                {
+                    var padX = Math.Min(4.0, boxW * invScaleX * 0.03);
+                    var padY = Math.Min(4.0, boxH * invScaleY * 0.03);
+                    shape = new RectShape(
+                        minX * invScaleX + padX,
+                        minY * invScaleY + padY,
+                        Math.Max(10, boxW * invScaleX - 2 * padX),
+                        Math.Max(10, boxH * invScaleY - 2 * padY));
+                    suggestedType = RegionType.Caption;
+                }
+                else
+                {
+                    var contour = ExtractSimplifiedContour(filledMask, boxW, boxH, minX, minY, invScaleX, invScaleY);
+                    shape = contour.Count >= 4
+                        ? new PolygonShape(contour)
+                        : new RectShape(minX * invScaleX, minY * invScaleY, boxW * invScaleX, boxH * invScaleY);
+                    suggestedType = RegionType.Speech;
+                }
+
+                var confidence = Math.Clamp(0.55f + MathF.Min(0.30f, inkRatio * 2.5f) + fillRatio * 0.15f, 0.3f, 0.98f);
+                candidates.Add(new CandidateRegion(
+                    minX * invScaleX,
+                    minY * invScaleY,
+                    boxW * invScaleX,
+                    boxH * invScaleY,
+                    shape,
+                    suggestedType,
+                    confidence));
             }
         }
 
-        // Suppress heavily overlapping detections, keeping higher-confidence boxes.
-        candidates.Sort((a, b) => b.Bubble.Confidence.CompareTo(a.Bubble.Confidence));
-        var kept = new List<CandidateBox>(candidates.Count);
-        foreach (var cand in candidates)
+        var filtered = SuppressOverlapping(candidates, iouThreshold: 0.45);
+        filtered.Sort((a, b) =>
         {
-            var overlaps = false;
-            foreach (var existing in kept)
+            var rowA = (int)(a.Y / Math.Max(1.0, origH * 0.10));
+            var rowB = (int)(b.Y / Math.Max(1.0, origH * 0.10));
+            var rowCmp = rowA.CompareTo(rowB);
+            return rowCmp != 0 ? rowCmp : a.X.CompareTo(b.X);
+        });
+
+        return filtered
+            .Select(c => new DetectedBubble(c.Shape, c.SuggestedType, c.Confidence))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Fills interior holes (such as dark letters inside a speech bubble) by flood-filling
+    /// background pixels from the outer frame of the local bounding box.
+    /// </summary>
+    private static bool[] FillHoles(bool[] mask, int w, int h)
+    {
+        var outside = new bool[w * h];
+        var q = new Queue<int>(w * 2 + h * 2);
+
+        void EnqueueIfOutside(int x, int y)
+        {
+            var idx = y * w + x;
+            if (!mask[idx] && !outside[idx])
             {
-                if (ComputeIoU(cand, existing) > 0.5f)
+                outside[idx] = true;
+                q.Enqueue(idx);
+            }
+        }
+
+        for (var x = 0; x < w; x++)
+        {
+            EnqueueIfOutside(x, 0);
+            EnqueueIfOutside(x, h - 1);
+        }
+        for (var y = 0; y < h; y++)
+        {
+            EnqueueIfOutside(0, y);
+            EnqueueIfOutside(w - 1, y);
+        }
+
+        while (q.Count > 0)
+        {
+            var idx = q.Dequeue();
+            var cx = idx % w;
+            var cy = idx / w;
+
+            if (cx > 0) EnqueueIfOutside(cx - 1, cy);
+            if (cx < w - 1) EnqueueIfOutside(cx + 1, cy);
+            if (cy > 0) EnqueueIfOutside(cx, cy - 1);
+            if (cy < h - 1) EnqueueIfOutside(cx, cy + 1);
+        }
+
+        var filled = new bool[w * h];
+        for (var i = 0; i < filled.Length; i++)
+            filled[i] = !outside[i];
+
+        return filled;
+    }
+
+    /// <summary>
+    /// Extracts a clean clockwise polygon approximating the real silhouette of the filled region
+    /// (works for ellipses, rounded rectangles, organic speech bubbles, and thought clouds).
+    /// </summary>
+    private static List<Point2D> ExtractSimplifiedContour(
+        bool[] filledMask,
+        int boxW,
+        int boxH,
+        int minX,
+        int minY,
+        double invScaleX,
+        double invScaleY)
+    {
+        var slices = Math.Clamp(boxH / 5, 8, 22);
+        var leftEdge = new List<Point2D>(slices);
+        var rightEdge = new List<Point2D>(slices);
+
+        for (var s = 0; s < slices; s++)
+        {
+            var ly = (int)Math.Round((s + 0.5) * (boxH - 1) / slices);
+            ly = Math.Clamp(ly, 0, boxH - 1);
+
+            var firstX = -1;
+            var lastX = -1;
+            var rowStart = ly * boxW;
+            for (var lx = 0; lx < boxW; lx++)
+            {
+                if (filledMask[rowStart + lx])
                 {
-                    overlaps = true;
-                    break;
+                    if (firstX < 0) firstX = lx;
+                    lastX = lx;
                 }
             }
 
+            if (firstX >= 0 && lastX > firstX)
+            {
+                var py = (minY + ly) * invScaleY;
+                leftEdge.Add(new Point2D((minX + firstX) * invScaleX, py));
+                rightEdge.Add(new Point2D((minX + lastX) * invScaleX, py));
+            }
+        }
+
+        var polygon = new List<Point2D>(rightEdge.Count + leftEdge.Count);
+        polygon.AddRange(rightEdge);
+        for (var i = leftEdge.Count - 1; i >= 0; i--)
+            polygon.Add(leftEdge[i]);
+
+        return polygon;
+    }
+
+    private static List<CandidateRegion> SuppressOverlapping(List<CandidateRegion> candidates, double iouThreshold)
+    {
+        var sorted = candidates.OrderByDescending(c => c.Confidence).ToList();
+        var kept = new List<CandidateRegion>(sorted.Count);
+
+        foreach (var cand in sorted)
+        {
+            var overlaps = kept.Any(k => ComputeIoU(k, cand) > iouThreshold || ContainsMostly(k, cand));
             if (!overlaps)
                 kept.Add(cand);
         }
 
-        // Sort into natural top-to-bottom, left-to-right reading order using row bands.
-        var rowBand = MathF.Max(20f, origH * 0.06f);
-        kept.Sort((a, b) =>
-        {
-            var bandA = (int)(a.Y1 / rowBand);
-            var bandB = (int)(b.Y1 / rowBand);
-            var cmp = bandA.CompareTo(bandB);
-            return cmp != 0 ? cmp : a.X1.CompareTo(b.X1);
-        });
-
-        var result = new List<DetectedBubble>(kept.Count);
-        foreach (var item in kept)
-            result.Add(item.Bubble);
-
-        return result;
+        return kept;
     }
 
-    private static SKBitmap DownscaleBitmap(SKBitmap source, int targetWidth, int targetHeight)
+    private static double ComputeIoU(CandidateRegion a, CandidateRegion b)
     {
-        var info = new SKImageInfo(targetWidth, targetHeight, SKColorType.Rgba8888, SKAlphaType.Premul);
-        using var surface = SKSurface.Create(info);
-        var canvas = surface.Canvas;
-        canvas.Clear(SKColors.Black);
+        var x1 = Math.Max(a.X, b.X);
+        var y1 = Math.Max(a.Y, b.Y);
+        var x2 = Math.Min(a.X + a.Width, b.X + b.Width);
+        var y2 = Math.Min(a.Y + a.Height, b.Y + b.Height);
 
-        using var image = SKImage.FromBitmap(source);
-        var destRect = new SKRect(0, 0, targetWidth, targetHeight);
-        canvas.DrawImage(image, destRect, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
-
-        using var snapshot = surface.Snapshot();
-        return SKBitmap.FromImage(snapshot);
+        var inter = Math.Max(0, x2 - x1) * Math.Max(0, y2 - y1);
+        var union = a.Width * a.Height + b.Width * b.Height - inter;
+        return union > 0 ? inter / union : 0;
     }
 
-    private bool[] BuildBrightMask(SKBitmap bitmap, int width, int height)
+    private static bool ContainsMostly(CandidateRegion outer, CandidateRegion inner)
     {
-        var mask = new bool[width * height];
-        for (var y = 0; y < height; y++)
-        {
-            var rowOffset = y * width;
-            for (var x = 0; x < width; x++)
-            {
-                var px = bitmap.GetPixel(x, y);
-                var lum = (byte)(0.299f * px.Red + 0.587f * px.Green + 0.114f * px.Blue);
-                mask[rowOffset + x] = lum >= _luminanceThreshold;
-            }
-        }
+        var x1 = Math.Max(outer.X, inner.X);
+        var y1 = Math.Max(outer.Y, inner.Y);
+        var x2 = Math.Min(outer.X + outer.Width, inner.X + inner.Width);
+        var y2 = Math.Min(outer.Y + outer.Height, inner.Y + inner.Height);
 
-        return mask;
+        var inter = Math.Max(0, x2 - x1) * Math.Max(0, y2 - y1);
+        var innerArea = inner.Width * inner.Height;
+        return innerArea > 0 && (inter / innerArea) > 0.75;
     }
 
-    private static float ComputeIoU(CandidateBox a, CandidateBox b)
+    private static SKBitmap DownscaleBitmap(SKBitmap source, int targetW, int targetH)
     {
-        var ix1 = MathF.Max(a.X1, b.X1);
-        var iy1 = MathF.Max(a.Y1, b.Y1);
-        var ix2 = MathF.Min(a.X2, b.X2);
-        var iy2 = MathF.Min(a.Y2, b.Y2);
-
-        var iw = MathF.Max(0f, ix2 - ix1);
-        var ih = MathF.Max(0f, iy2 - iy1);
-        var intersection = iw * ih;
-        if (intersection <= 0f)
-            return 0f;
-
-        var areaA = (a.X2 - a.X1) * (a.Y2 - a.Y1);
-        var areaB = (b.X2 - b.X1) * (b.Y2 - b.Y1);
-        var union = areaA + areaB - intersection;
-        return union > 0f ? intersection / union : 0f;
+        var info = new SKImageInfo(targetW, targetH, SKColorType.Rgba8888, SKAlphaType.Premul);
+        var resized = new SKBitmap(info);
+        using var canvas = new SKCanvas(resized);
+        using var img = SKImage.FromBitmap(source);
+        canvas.DrawImage(img, new SKRect(0, 0, targetW, targetH), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
+        return resized;
     }
 
-    private readonly record struct CandidateBox(float X1, float Y1, float X2, float Y2, DetectedBubble Bubble);
+    private sealed record CandidateRegion(
+        double X,
+        double Y,
+        double Width,
+        double Height,
+        RegionShape Shape,
+        RegionType SuggestedType,
+        float Confidence);
 }

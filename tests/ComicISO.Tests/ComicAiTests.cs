@@ -54,6 +54,45 @@ public class ComicAiTests
         Assert.NotEmpty(package.Layout.Pages[0].Regions);
     }
 
+    [Fact]
+    public void HeuristicBubbleDetector_DetectsColoredRectangularCaptionWithText_AndIgnoresEmptyBox()
+    {
+        using var surface = SKSurface.Create(new SKImageInfo(800, 1000));
+        var c = surface.Canvas;
+        c.Clear(new SKColor(60, 80, 110));
+
+        // 1. Cream rectangular caption WITH text inside
+        using var cream = new SKPaint { Color = new SKColor(250, 240, 195), Style = SKPaintStyle.Fill };
+        using var border = new SKPaint { Color = SKColors.Black, Style = SKPaintStyle.Stroke, StrokeWidth = 4 };
+        var captionRect = new SKRect(80, 80, 560, 230);
+        c.DrawRect(captionRect, cream);
+        c.DrawRect(captionRect, border);
+
+        using var font = new SKFont(SKTypeface.Default, 36);
+        using var ink = new SKPaint { Color = SKColors.Black, IsAntialias = true };
+        c.DrawText("CIAO MONDO!", 130, 170, SKTextAlign.Left, font, ink);
+
+        // 2. Empty uniform light box WITHOUT any text inside (should be rejected)
+        var emptyRect = new SKRect(80, 600, 420, 760);
+        c.DrawRect(emptyRect, cream);
+        c.DrawRect(emptyRect, border);
+
+        using var img = surface.Snapshot();
+        var bytes = img.Encode(SKEncodedImageFormat.Webp, 95).ToArray();
+
+        var detector = new HeuristicBubbleDetector();
+        var bubbles = detector.DetectBubbles(bytes);
+
+        var detected = Assert.Single(bubbles);
+        Assert.IsType<RectShape>(detected.Shape);
+
+        // Also verify Tesseract OCR reads the text when native library is available
+        var ocr = new TesseractOcrProvider();
+        var text = ocr.RecognizeText(bytes, detected.Shape, "it");
+        if (!string.IsNullOrEmpty(text))
+            Assert.Contains("CIAO", text, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static byte[] DrawPageWithSpeechBubble()
     {
         using var surface = SKSurface.Create(new SKImageInfo(800, 1200));

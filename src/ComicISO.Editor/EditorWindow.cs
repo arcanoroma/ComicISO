@@ -21,19 +21,22 @@ namespace ComicISO.Editor;
 public enum EditorTool
 {
     Select,
+    DrawRect,
     DrawEllipse,
-    DrawRect
+    DrawCloud
 }
 
 public sealed class EditorWindow : Window
 {
     private readonly ComicPageRenderer _renderer = new();
     private readonly IInpaintingProvider _bubbleCleaner = new SmartFillBubbleCleaner();
+    private readonly IOcrProvider _ocrProvider = new TesseractOcrProvider();
     private readonly ComicAnalysisPipeline _aiPipeline = new();
 
     private readonly ListBox _pagesList;
     private readonly ComboBox _languageCombo;
     private readonly ComboBox _toolCombo;
+    private readonly ToggleButton _toggleTextBtn;
     private readonly CheckBox _previewCheck;
     private readonly TextBox _newLangBox;
     private readonly TextBlock _statusText;
@@ -43,6 +46,7 @@ public sealed class EditorWindow : Window
     private readonly Button _saveBtn;
     private readonly Button _autoDetectBtn;
     private readonly Image _canvasImage;
+    private readonly RegionOverlayControl _regionOverlay;
 
     private sealed record FontChoice(string? FontId, string Label, bool IsBuiltIn);
 
@@ -57,6 +61,7 @@ public sealed class EditorWindow : Window
     private readonly NumericUpDown _rotationInput;
     private readonly CheckBox _autoFitCheck;
     private readonly TextBox _regionTextBox;
+    private readonly Button _ocrAndCleanBtn;
     private readonly Button _cleanBubbleBtn;
     private readonly Button _deleteRegionBtn;
 
@@ -119,8 +124,19 @@ public sealed class EditorWindow : Window
         var addLangBtn = new Button { Content = "+ Lang" };
         addLangBtn.Click += (_, _) => AddLanguage(_newLangBox.Text);
 
-        _previewCheck = new CheckBox { Content = "Preview", VerticalAlignment = LayoutVerticalAlignment.Center };
+        _previewCheck = new CheckBox { Content = "Hide Borders", VerticalAlignment = LayoutVerticalAlignment.Center };
         _previewCheck.IsCheckedChanged += (_, _) => RenderCurrentPage();
+
+        _toggleTextBtn = new ToggleButton
+        {
+            Content = "Hide Text",
+            VerticalAlignment = LayoutVerticalAlignment.Center
+        };
+        _toggleTextBtn.IsCheckedChanged += (_, _) =>
+        {
+            _toggleTextBtn.Content = _toggleTextBtn.IsChecked == true ? "Show Text" : "Hide Text";
+            RenderCurrentPage();
+        };
 
         var toolbar = new Border
         {
@@ -143,6 +159,7 @@ public sealed class EditorWindow : Window
                     _languageCombo,
                     _newLangBox,
                     addLangBtn,
+                    _toggleTextBtn,
                     _previewCheck
                 }
             }
@@ -179,7 +196,7 @@ public sealed class EditorWindow : Window
         };
         DockPanel.SetDock(leftPane.Child is DockPanel dpL ? dpL.Children[0] : leftPane, Dock.Top);
 
-        // --- CENTER CANVAS ---
+        // --- CENTER CANVAS + ANIMATED MARCHING ANTS OVERLAY ---
         _canvasImage = new Image
         {
             Stretch = Stretch.Uniform,
@@ -188,7 +205,21 @@ public sealed class EditorWindow : Window
             Cursor = new Cursor(StandardCursorType.Cross)
         };
         _canvasImage.PointerPressed += OnCanvasPointerPressed;
+        _canvasImage.PointerMoved += OnCanvasPointerMoved;
         _canvasImage.PointerReleased += OnCanvasPointerReleased;
+
+        _regionOverlay = new RegionOverlayControl
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = LayoutVerticalAlignment.Stretch
+        };
+
+        var canvasHost = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = LayoutVerticalAlignment.Center,
+            Children = { _canvasImage, _regionOverlay }
+        };
 
         var centerPane = new ScrollViewer
         {
@@ -197,7 +228,7 @@ public sealed class EditorWindow : Window
             Content = new Border
             {
                 Padding = new Thickness(20),
-                Child = _canvasImage
+                Child = canvasHost
             }
         };
 
@@ -300,9 +331,16 @@ public sealed class EditorWindow : Window
             RenderCurrentPage();
         };
 
+        _ocrAndCleanBtn = new Button
+        {
+            Content = "OCR + Clean Bubble",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        _ocrAndCleanBtn.Click += async (_, _) => await OcrAndCleanSelectedBubbleAsync();
+
         _cleanBubbleBtn = new Button
         {
-            Content = "Clean Bubble Artwork",
+            Content = "Clean Bubble Only",
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
         _cleanBubbleBtn.Click += (_, _) => CleanSelectedBubble();
@@ -339,6 +377,7 @@ public sealed class EditorWindow : Window
                 _autoFitCheck,
                 new TextBlock { Text = "Localized Text", FontSize = 12, Foreground = Brushes.LightGray },
                 _regionTextBox,
+                _ocrAndCleanBtn,
                 _cleanBubbleBtn,
                 _deleteRegionBtn
             }
@@ -515,36 +554,49 @@ public sealed class EditorWindow : Window
         _dragStart = pt;
     }
 
+    private void OnCanvasPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDragging || !TryMapPointerToPage(e.GetPosition(_canvasImage), out var current))
+            return;
+
+        _regionOverlay.PreviewShape = BuildShapeForTool(_currentTool, _dragStart, current);
+        _regionOverlay.InvalidateVisual();
+    }
+
     private void OnCanvasPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
         if (!_isDragging)
             return;
 
         _isDragging = false;
-        if (!TryMapPointerToPage(e.GetPosition(_canvasImage), out var end))
-            return;
+        _regionOverlay.PreviewShape = null;
 
-        var x = Math.Min(_dragStart.X, end.X);
-        var y = Math.Min(_dragStart.Y, end.Y);
+        if (!TryMapPointerToPage(e.GetPosition(_canvasImage), out var end))
+        {
+            _regionOverlay.InvalidateVisual();
+            return;
+        }
+
         var w = Math.Abs(end.X - _dragStart.X);
         var h = Math.Abs(end.Y - _dragStart.Y);
 
         if (w < 16 || h < 16)
+        {
+            _regionOverlay.InvalidateVisual();
             return;
+        }
 
         var pageLayout = GetOrCreateCurrentPageLayout();
         if (pageLayout is null)
             return;
 
         var regionId = $"{pageLayout.PageId}-r{pageLayout.Regions.Count + 1:D2}";
-        RegionShape shape = _currentTool == EditorTool.DrawEllipse
-            ? new EllipseShape(x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0)
-            : new RectShape(x, y, w, h);
+        var shape = BuildShapeForTool(_currentTool, _dragStart, end);
 
         var region = new TextRegion
         {
             Id = regionId,
-            Type = RegionType.Speech,
+            Type = _currentTool == EditorTool.DrawCloud ? RegionType.Thought : RegionType.Speech,
             StyleId = _package.Layout.Styles.FirstOrDefault()?.Id ?? "dialogue",
             ZIndex = pageLayout.Regions.Count + 1,
             AutoFit = true,
@@ -557,7 +609,22 @@ public sealed class EditorWindow : Window
         LoadSelectedRegionIntoInspector();
         RenderCurrentPage();
         _regionTextBox.Focus();
-        _statusText.Text = $"Created region '{region.Id}'. Type dialogue on the right or click 'Clean Bubble Artwork'.";
+        _statusText.Text = $"Created region '{region.Id}'. Click 'OCR + Clean Bubble' or type dialogue on the right.";
+    }
+
+    private static RegionShape BuildShapeForTool(EditorTool tool, Point2D start, Point2D end)
+    {
+        var x = Math.Min(start.X, end.X);
+        var y = Math.Min(start.Y, end.Y);
+        var w = Math.Max(1, Math.Abs(end.X - start.X));
+        var h = Math.Max(1, Math.Abs(end.Y - start.Y));
+
+        return tool switch
+        {
+            EditorTool.DrawEllipse => new EllipseShape(x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0),
+            EditorTool.DrawCloud => RegionOverlayControl.CreateThoughtCloud(x, y, w, h),
+            _ => new RectShape(x, y, w, h)
+        };
     }
 
     private void SelectRegionAt(Point2D pt)
@@ -572,6 +639,43 @@ public sealed class EditorWindow : Window
 
         LoadSelectedRegionIntoInspector();
         RenderCurrentPage();
+    }
+
+    private async Task OcrAndCleanSelectedBubbleAsync()
+    {
+        if (_selectedRegion is null || _currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
+            return;
+
+        var page = _package.Manifest.Pages[_currentPageIndex];
+        if (!_package.Pages.TryGetValue(page.File, out var bytes))
+            return;
+
+        var region = _selectedRegion;
+        var lang = _currentLanguage;
+        SetBusy(true, $"Running OCR & cleaning '{region.Id}'...", indeterminate: true);
+        try
+        {
+            var (text, cleanedBytes) = await Task.Run(() =>
+            {
+                var recognized = _ocrProvider.RecognizeText(bytes, region.Shape, lang);
+                var cleaned = _bubbleCleaner.CleanRegion(bytes, region.Shape);
+                return (recognized, cleaned);
+            });
+
+            _package.Pages[page.File] = cleanedBytes;
+            if (!string.IsNullOrWhiteSpace(text))
+                SetRegionText(region.Id, text);
+
+            LoadSelectedRegionIntoInspector();
+            RenderCurrentPage();
+            _statusText.Text = string.IsNullOrWhiteSpace(text)
+                ? $"Cleaned '{region.Id}' (OCR found no text — type manually)."
+                : $"OCR extracted text & cleaned '{region.Id}'.";
+        }
+        finally
+        {
+            SetBusy(false);
+        }
     }
 
     private void CleanSelectedBubble()
@@ -608,7 +712,7 @@ public sealed class EditorWindow : Window
             _selectedRegion = pageLayout?.Regions.LastOrDefault();
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
-            _statusText.Text = $"Auto-detected {result.RegionsDetected} bubble(s) and cleaned {result.RegionsCleaned} on {page.Id}.";
+            _statusText.Text = $"Auto-detected {result.RegionsDetected} bubble(s), OCR read {result.TextsRecognized} text(s), cleaned {result.RegionsCleaned} on {page.Id}.";
         }
         finally
         {
@@ -660,6 +764,7 @@ public sealed class EditorWindow : Window
             _rotationInput.IsEnabled = hasRegion;
             _autoFitCheck.IsEnabled = hasRegion;
             _regionTextBox.IsEnabled = hasRegion;
+            _ocrAndCleanBtn.IsEnabled = hasRegion;
             _cleanBubbleBtn.IsEnabled = hasRegion;
             _deleteRegionBtn.IsEnabled = hasRegion;
 
@@ -855,27 +960,11 @@ public sealed class EditorWindow : Window
 
         var options = new ComicRenderOptions
         {
-            ShowRegionOutlines = _previewCheck.IsChecked != true
+            ShowRegionOutlines = false,
+            HideText = _toggleTextBtn.IsChecked == true
         };
 
         _renderer.RenderPage(canvas, new SKSize(targetW, targetH), artwork, page, pageLayout, _package.Layout, locale, fontCache, options);
-
-        // Highlight currently selected region in amber when not in preview mode
-        if (_selectedRegion is not null && _previewCheck.IsChecked != true)
-        {
-            canvas.Save();
-            canvas.Scale((float)targetW / page.Width, (float)targetH / page.Height);
-            using var path = ShapeGeometry.CreatePath(_selectedRegion.Shape);
-            using var selPaint = new SKPaint
-            {
-                Color = new SKColor(255, 190, 0, 230),
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = 4f,
-                IsAntialias = true
-            };
-            canvas.DrawPath(path, selPaint);
-            canvas.Restore();
-        }
 
         using var img = SKImage.FromBitmap(bitmap);
         using var png = img.Encode(SKEncodedImageFormat.Png, 100);
@@ -884,6 +973,14 @@ public sealed class EditorWindow : Window
         var prev = _canvasImage.Source as IDisposable;
         _canvasImage.Source = new Bitmap(ms);
         prev?.Dispose();
+
+        // Sync animated marching ants overlay
+        _regionOverlay.PageWidth = page.Width;
+        _regionOverlay.PageHeight = page.Height;
+        _regionOverlay.Regions = pageLayout?.Regions ?? [];
+        _regionOverlay.SelectedRegion = _selectedRegion;
+        _regionOverlay.ShowOutlines = _previewCheck.IsChecked != true;
+        _regionOverlay.InvalidateVisual();
     }
 
     private async Task ImportSourceAsync()
