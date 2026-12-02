@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -61,6 +62,16 @@ public sealed class EditorWindow : Window
     private double _zoomFactor = 1.0;
 
     private sealed record FontChoice(string? FontId, string Label, bool IsBuiltIn);
+
+    private sealed class PageCardItem : IDisposable
+    {
+        public required int PageNumber { get; init; }
+        public required string PageId { get; init; }
+        public Bitmap? Thumbnail { get; init; }
+        public void Dispose() => Thumbnail?.Dispose();
+    }
+
+    private readonly List<PageCardItem> _pageCards = [];
 
     // Right Inspector controls
     private readonly TextBox _titleBox;
@@ -238,8 +249,58 @@ public sealed class EditorWindow : Window
             }
         };
 
-        // --- LEFT SIDEBAR (PAGES + REGIONS ID->TEXT) ---
-        _pagesList = new ListBox { Background = new SolidColorBrush(Color.Parse("#1C1F26")) };
+        // --- LEFT SIDEBAR (PAGE PREVIEW CARDS + REGIONS ID->TEXT) ---
+        _pagesList = new ListBox
+        {
+            Background = new SolidColorBrush(Color.Parse("#1C1F26")),
+            ItemTemplate = new FuncDataTemplate<PageCardItem>((item, _) =>
+            {
+                if (item is null)
+                    return new Control();
+
+                var thumbBorder = new Border
+                {
+                    Background = new SolidColorBrush(Color.Parse("#12141A")),
+                    BorderBrush = new SolidColorBrush(Color.Parse("#363B47")),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(3),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Child = new Image
+                    {
+                        Source = item.Thumbnail,
+                        MaxWidth = 148,
+                        MaxHeight = 128,
+                        Stretch = Stretch.Uniform
+                    }
+                };
+
+                var label = new TextBlock
+                {
+                    Text = $"Pagina {item.PageNumber}",
+                    FontSize = 11,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = Brushes.LightGray,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 5, 0, 0)
+                };
+
+                return new Border
+                {
+                    Background = new SolidColorBrush(Color.Parse("#232730")),
+                    BorderBrush = new SolidColorBrush(Color.Parse("#2F3440")),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(6),
+                    Margin = new Thickness(2, 3),
+                    Child = new StackPanel
+                    {
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        Children = { thumbBorder, label }
+                    }
+                };
+            })
+        };
         _pagesList.SelectionChanged += (_, _) =>
         {
             if (_suppressUiEvents) return;
@@ -268,7 +329,7 @@ public sealed class EditorWindow : Window
 
         var leftGrid = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,*,Auto,*")
+            RowDefinitions = new RowDefinitions("Auto,1.7*,Auto,*")
         };
         var pagesHeader = CreateSectionHeader("PAGES");
         var regionsHeader = CreateSectionHeader("REGIONS (ID → TEXT)");
@@ -929,7 +990,7 @@ public sealed class EditorWindow : Window
         try
         {
             _titleBox.Text = _package.Manifest.Metadata.Title;
-            _pagesList.ItemsSource = _package.Manifest.Pages.Select((p, idx) => $"{idx + 1:D3} ({p.Id})").ToList();
+            RebuildPageCards();
             if (_package.Manifest.Pages.Count > 0)
                 _pagesList.SelectedIndex = 0;
 
@@ -943,6 +1004,51 @@ public sealed class EditorWindow : Window
 
         LoadSelectedRegionIntoInspector();
         RenderCurrentPage();
+    }
+
+    private void RebuildPageCards()
+    {
+        _pagesList.ItemsSource = null;
+        foreach (var card in _pageCards)
+            card.Dispose();
+        _pageCards.Clear();
+
+        for (var i = 0; i < _package.Manifest.Pages.Count; i++)
+        {
+            var page = _package.Manifest.Pages[i];
+            Bitmap? thumb = null;
+            if (_package.Pages.TryGetValue(page.File, out var bytes))
+                thumb = CreateCardThumbnail(bytes);
+
+            _pageCards.Add(new PageCardItem
+            {
+                PageNumber = i + 1,
+                PageId = page.Id,
+                Thumbnail = thumb
+            });
+        }
+
+        _pagesList.ItemsSource = _pageCards.ToList();
+    }
+
+    private static Bitmap? CreateCardThumbnail(byte[] imageBytes, int maxHeight = 132)
+    {
+        using var data = SKData.CreateCopy(imageBytes);
+        using var src = SKImage.FromEncodedData(data);
+        if (src is null)
+            return null;
+
+        var scale = Math.Min(1.0, (double)maxHeight / Math.Max(1, src.Height));
+        var w = Math.Max(1, (int)Math.Round(src.Width * scale));
+        var h = Math.Max(1, (int)Math.Round(src.Height * scale));
+
+        using var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Opaque));
+        surface.Canvas.Clear(SKColors.White);
+        surface.Canvas.DrawImage(src, new SKRect(0, 0, w, h), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
+        using var snap = surface.Snapshot();
+        using var png = snap.Encode(SKEncodedImageFormat.Png, 85);
+        using var ms = new MemoryStream(png.ToArray());
+        return new Bitmap(ms);
     }
 
     private void SyncAllTypePresetStyles()
