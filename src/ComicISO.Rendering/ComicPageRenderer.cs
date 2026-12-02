@@ -1,3 +1,4 @@
+using System.Text;
 using ComicISO.Format;
 using ComicISO.Format.Models;
 using SkiaSharp;
@@ -413,7 +414,7 @@ public sealed class ComicPageRenderer
                 var token = line.Tokens[t];
                 var text = t > 0 ? " " + token.Text : token.Text;
 
-                var typeface = ResolveTypeface(fontId, token.Bold, token.Italic, fontCache, options);
+                var typeface = ResolveTypefaceForText(text, fontId, token.Bold, token.Italic, fontCache, options);
                 using var skFont = new SKFont(typeface, fontSize) { Subpixel = true, Edging = SKFontEdging.Antialias };
 
                 if (hasStroke)
@@ -475,9 +476,46 @@ public sealed class ComicPageRenderer
         ComicFontCache fontCache,
         RenderOptions options)
     {
-        var typeface = ResolveTypeface(fontId, bold, italic, fontCache, options);
+        var typeface = ResolveTypefaceForText(text, fontId, bold, italic, fontCache, options);
         using var skFont = new SKFont(typeface, fontSize) { Subpixel = true };
         return skFont.MeasureText(text);
+    }
+
+    private static SKTypeface ResolveTypefaceForText(
+        string text,
+        string? fontId,
+        bool bold,
+        bool italic,
+        ComicFontCache fontCache,
+        RenderOptions options)
+    {
+        var primary = ResolveTypeface(fontId, bold, italic, fontCache, options);
+        if (string.IsNullOrWhiteSpace(text))
+            return primary;
+
+        // If the selected comic font is missing glyphs (e.g. Japanese/CJK/Arabic/Cyrillic in a Latin comic font),
+        // automatically fall back to a system typeface that actually supports those characters!
+        using var checkFont = new SKFont(primary, 24);
+        if (checkFont.ContainsGlyphs(text))
+            return primary;
+
+        var weight = bold ? SKFontStyleWeight.Bold : SKFontStyleWeight.Normal;
+        var slant = italic ? SKFontStyleSlant.Italic : SKFontStyleSlant.Upright;
+        var style = new SKFontStyle(weight, SKFontStyleWidth.Normal, slant);
+
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Rune.IsWhiteSpace(rune))
+                continue;
+            if (checkFont.GetGlyph(rune.Value) == 0)
+            {
+                var matched = SKFontManager.Default.MatchCharacter(null, style, null, rune.Value);
+                if (matched is not null)
+                    return matched;
+            }
+        }
+
+        return primary;
     }
 
     private static SKTypeface ResolveTypeface(

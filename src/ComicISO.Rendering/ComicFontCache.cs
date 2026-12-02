@@ -54,6 +54,9 @@ public sealed class ComicFontCache : IDisposable
     {
         if (!string.IsNullOrWhiteSpace(fontId))
         {
+            if (fontId.StartsWith("sys:", StringComparison.OrdinalIgnoreCase))
+                return ResolveSystem(fontId[4..], "sans-serif", bold, italic);
+
             if (_embeddedById.TryGetValue(fontId, out var embedded))
                 return embedded;
 

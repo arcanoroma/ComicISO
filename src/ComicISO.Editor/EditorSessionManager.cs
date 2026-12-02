@@ -13,6 +13,7 @@ public sealed class EditorSessionState
     public double ZoomSliderValue { get; set; }
     public List<string> CleanedRegionIds { get; set; } = [];
     public Dictionary<string, string> TypeFontPresets { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, Dictionary<string, string>> LanguageFontPresets { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTime SavedAtUtc { get; set; } = DateTime.UtcNow;
 }
 

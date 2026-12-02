@@ -59,8 +59,6 @@ public sealed class EditorWindow : Window
     private double _baseCanvasHeight = 1100;
     private double _zoomFactor = 1.0;
 
-    private sealed record FontChoice(string? FontId, string Label, bool IsBuiltIn);
-
     private sealed class PageCardItem : IDisposable
     {
         public required int PageNumber { get; init; }
@@ -71,13 +69,11 @@ public sealed class EditorWindow : Window
 
     private readonly ObservableCollection<PageCardItem> _pageCards = [];
 
-    // Right Inspector controls
-    private readonly TextBox _titleBox;
+    // Right Inspector controls (focused exclusively on Contours + Localized Text)
     private readonly TextBox _regionIdBox;
     private readonly Button _renameRegionIdBtn;
+    private readonly ComboBox _regionLangCombo;
     private readonly ComboBox _regionTypeCombo;
-    private readonly ComboBox _regionFontCombo;
-    private readonly Button _importFontBtn;
     private readonly Slider _fontSizeSlider;
     private readonly TextBox _fontSizeBox;
     private readonly Slider _rotationSlider;
@@ -95,6 +91,7 @@ public sealed class EditorWindow : Window
     private HashSet<string> _cleanedRegionIds = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, string> _regionDisplayLanguages = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<RegionType, string> _typeFontPresets = EditorSessionManager.CreateDefaultTypeFontPresets();
+    private Dictionary<string, Dictionary<RegionType, string>> _languageFontPresets = new(StringComparer.OrdinalIgnoreCase);
     private TranslationSettings _translationSettings = ComicTranslator.LoadSettings();
     private bool _autoTranslateNewBubbles = false; // Language tags below each bubble translate on-click cleanly!
 
@@ -164,19 +161,10 @@ public sealed class EditorWindow : Window
 
         _languageMenu = new MenuItem { Header = "_Language" };
 
-        var editPresetsItem = new MenuItem { Header = "_Configure Type Font Presets..." };
-        editPresetsItem.Click += async (_, _) => await OpenPresetsDialogAsync();
-
-        var presetsMenu = new MenuItem
-        {
-            Header = "_Presets",
-            Items = { editPresetsItem }
-        };
-
         var mainMenu = new Menu
         {
             Background = new SolidColorBrush(Color.Parse("#1F222A")),
-            Items = { fileMenu, _languageMenu, presetsMenu }
+            Items = { fileMenu, _languageMenu }
         };
 
         _activeLangBadge = new TextBlock
@@ -312,7 +300,12 @@ public sealed class EditorWindow : Window
             }
         };
 
-        _regionsList = new ListBox { Background = new SolidColorBrush(Color.Parse("#1C1F26")) };
+        _regionsList = new ListBox
+        {
+            Background = new SolidColorBrush(Color.Parse("#14171D")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
+            BorderThickness = new Thickness(0, 0, 0, 1)
+        };
         _regionsList.SelectionChanged += (_, _) =>
         {
             if (_suppressUiEvents) return;
@@ -325,28 +318,20 @@ public sealed class EditorWindow : Window
             }
         };
 
-        var leftGrid = new Grid
-        {
-            RowDefinitions = new RowDefinitions("Auto,1.7*,Auto,*")
-        };
+        // Left sidebar is now 100% FULL HEIGHT dedicated to Page Preview Cards!
+        var leftDock = new DockPanel();
         var pagesHeader = CreateSectionHeader("PAGES");
-        var regionsHeader = CreateSectionHeader("REGIONS (ID → TEXT)");
-        Grid.SetRow(pagesHeader, 0);
-        Grid.SetRow(_pagesList, 1);
-        Grid.SetRow(regionsHeader, 2);
-        Grid.SetRow(_regionsList, 3);
-        leftGrid.Children.Add(pagesHeader);
-        leftGrid.Children.Add(_pagesList);
-        leftGrid.Children.Add(regionsHeader);
-        leftGrid.Children.Add(_regionsList);
+        DockPanel.SetDock(pagesHeader, Dock.Top);
+        leftDock.Children.Add(pagesHeader);
+        leftDock.Children.Add(_pagesList);
 
         var leftPane = new Border
         {
-            Width = 215,
+            Width = 205,
             Background = new SolidColorBrush(Color.Parse("#1C1F26")),
             BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
             BorderThickness = new Thickness(0, 0, 1, 0),
-            Child = leftGrid
+            Child = leftDock
         };
 
         // --- CENTER CANVAS + ANIMATED MARCHING ANTS OVERLAY ---
@@ -391,17 +376,18 @@ public sealed class EditorWindow : Window
         };
         centerPane.AddHandler(PointerWheelChangedEvent, OnCanvasPointerWheelChanged, RoutingStrategies.Tunnel);
 
-        // --- RIGHT INSPECTOR ---
-        _titleBox = new TextBox { PlaceholderText = "Comic title" };
-        _titleBox.TextChanged += (_, _) =>
-        {
-            if (!_suppressUiEvents)
-                _package.Manifest.Metadata.Title = _titleBox.Text ?? string.Empty;
-        };
-
-        _regionIdBox = new TextBox { PlaceholderText = "No region selected" };
+        // --- RIGHT INSPECTOR (PAGE CONTOURS + SELECTED LOCALIZED TEXT ONLY) ---
+        _regionIdBox = new TextBox { PlaceholderText = "No contour selected" };
         _renameRegionIdBtn = new Button { Content = "Rename" };
         _renameRegionIdBtn.Click += (_, _) => RenameSelectedRegionId();
+
+        _regionLangCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        _regionLangCombo.SelectionChanged += async (_, _) =>
+        {
+            if (_suppressUiEvents || _selectedRegion is null) return;
+            if (_regionLangCombo.SelectedItem is LanguageEntry lang)
+                await HandleLanguageTagClickAsync(_selectedRegion, lang.Code, _regionOverlay.SpinnerPosition ?? new Point(0, 0));
+        };
 
         _regionTypeCombo = new ComboBox { ItemsSource = Enum.GetValues<RegionType>(), HorizontalAlignment = HorizontalAlignment.Stretch };
         _regionTypeCombo.SelectionChanged += (_, _) =>
@@ -415,34 +401,6 @@ public sealed class EditorWindow : Window
                 RenderCurrentPage();
             }
         };
-
-        _regionFontCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        _regionFontCombo.SelectionChanged += (_, _) =>
-        {
-            if (_suppressUiEvents || _selectedRegion is null) return;
-            if (_regionFontCombo.SelectedItem is FontChoice choice)
-            {
-                string? resolvedFontId = choice.FontId;
-                if (choice.IsBuiltIn && !string.IsNullOrWhiteSpace(choice.FontId))
-                {
-                    var embedded = ComicFontCatalog.EnsureBuiltInFontEmbedded(_package, choice.FontId);
-                    resolvedFontId = embedded.Id;
-                    if (_statusText is not null)
-                        _statusText.Text = $"Embedded built-in font '{embedded.Family}' into .ciso package.";
-                }
-
-                var entry = GetOrCreateLocaleEntry(_selectedRegion.Id);
-                entry.FontId = resolvedFontId;
-                RenderCurrentPage();
-            }
-        };
-
-        _importFontBtn = new Button
-        {
-            Content = "+ Import Font (.ttf / .otf)",
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        _importFontBtn.Click += async (_, _) => await ImportCustomFontAsync();
 
         _fontSizeSlider = new Slider { Minimum = 0, Maximum = 200, Value = 0, VerticalAlignment = LayoutVerticalAlignment.Center };
         _fontSizeBox = new TextBox { Width = 58, Text = "0", VerticalAlignment = LayoutVerticalAlignment.Center };
@@ -551,20 +509,16 @@ public sealed class EditorWindow : Window
 
         var inspectorStack = new StackPanel
         {
-            Spacing = 9,
+            Spacing = 8,
             Margin = new Thickness(12),
             Children =
             {
-                new TextBlock { Text = "COMIC TITLE", FontSize = 11, Foreground = Brushes.Gray },
-                _titleBox,
-                new Separator(),
                 new TextBlock { Text = "CONTOUR / TEXT ID", FontSize = 11, Foreground = Brushes.Gray },
                 regionIdRow,
-                new TextBlock { Text = "Type (uses Font Preset)", FontSize = 12, Foreground = Brushes.LightGray },
+                new TextBlock { Text = "Active Language (synced with bubble tags)", FontSize = 12, Foreground = Brushes.LightGray },
+                _regionLangCombo,
+                new TextBlock { Text = "Type (uses Language/Global Font Preset)", FontSize = 12, Foreground = Brushes.LightGray },
                 _regionTypeCombo,
-                new TextBlock { Text = "Font Override (embedded in .ciso)", FontSize = 12, Foreground = Brushes.LightGray },
-                _regionFontCombo,
-                _importFontBtn,
                 new TextBlock { Text = "Font Size (0 = dynamic auto-fit)", FontSize = 12, Foreground = Brushes.LightGray },
                 fontSizeRow,
                 new TextBlock { Text = "Text Rotation (°)", FontSize = 12, Foreground = Brushes.LightGray },
@@ -579,13 +533,27 @@ public sealed class EditorWindow : Window
             }
         };
 
+        // Right pane: Top = Page Contours list (moved from left sidebar!), Bottom = Selected Contour Localized Text Inspector
+        var rightGrid = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,180,*")
+        };
+        var regionsHeader = CreateSectionHeader("CONTOURS ON PAGE (ID → TEXT)");
+        var inspectorScroll = new ScrollViewer { Content = inspectorStack };
+        Grid.SetRow(regionsHeader, 0);
+        Grid.SetRow(_regionsList, 1);
+        Grid.SetRow(inspectorScroll, 2);
+        rightGrid.Children.Add(regionsHeader);
+        rightGrid.Children.Add(_regionsList);
+        rightGrid.Children.Add(inspectorScroll);
+
         var rightPane = new Border
         {
-            Width = 310,
+            Width = 320,
             Background = new SolidColorBrush(Color.Parse("#1C1F26")),
             BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
             BorderThickness = new Thickness(1, 0, 0, 0),
-            Child = new ScrollViewer { Content = inspectorStack }
+            Child = rightGrid
         };
 
         // --- BOTTOM STATUS BAR (ZOOM SLIDER 100% CENTERED + STATUS + PROGRESSBAR) ---
@@ -794,7 +762,11 @@ public sealed class EditorWindow : Window
         SelectedRegionId = _selectedRegion?.Id,
         ZoomSliderValue = _zoomSlider.Value,
         CleanedRegionIds = _cleanedRegionIds.ToList(),
-        TypeFontPresets = _typeFontPresets.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+        TypeFontPresets = _typeFontPresets.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value, StringComparer.OrdinalIgnoreCase),
+        LanguageFontPresets = _languageFontPresets.ToDictionary(
+            kv => kv.Key,
+            kv => kv.Value.ToDictionary(inner => inner.Key.ToString(), inner => inner.Value, StringComparer.OrdinalIgnoreCase),
+            StringComparer.OrdinalIgnoreCase)
     };
 
     private void RestoreLoadedSession(LoadedSession loaded)
@@ -804,6 +776,19 @@ public sealed class EditorWindow : Window
         {
             if (Enum.TryParse<RegionType>(key, ignoreCase: true, out var rt))
                 _typeFontPresets[rt] = fontId;
+        }
+
+        _languageFontPresets = new Dictionary<string, Dictionary<RegionType, string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (langCode, map) in loaded.State.LanguageFontPresets)
+        {
+            var inner = new Dictionary<RegionType, string>();
+            foreach (var (k, v) in map)
+            {
+                if (Enum.TryParse<RegionType>(k, ignoreCase: true, out var rt))
+                    inner[rt] = v;
+            }
+            if (inner.Count > 0)
+                _languageFontPresets[langCode] = inner;
         }
 
         _cleanedRegionIds = new HashSet<string>(loaded.State.CleanedRegionIds, StringComparer.OrdinalIgnoreCase);
@@ -917,6 +902,10 @@ public sealed class EditorWindow : Window
     {
         _languageMenu.Items.Clear();
 
+        var manageLangsItem = new MenuItem { Header = "Languages & Fonts Manager..." };
+        manageLangsItem.Click += async (_, _) => await OpenLanguagesAndFontsManagerAsync();
+        _languageMenu.Items.Add(manageLangsItem);
+
         var origCode = _package.Manifest.Metadata.DefaultLanguage;
         var origHeader = new MenuItem
         {
@@ -1008,16 +997,28 @@ public sealed class EditorWindow : Window
         RenderCurrentPage();
     }
 
-    private async Task OpenPresetsDialogAsync()
+    private async Task OpenLanguagesAndFontsManagerAsync()
     {
-        var saved = await EditorDialogs.ShowPresetsDialogAsync(this, _package, _typeFontPresets);
-        if (!saved)
-            return;
+        var dlg = new LanguagesAndFontsDialog(_package, _typeFontPresets, _languageFontPresets);
+        await dlg.ShowDialog(this);
+
+        // If the currently active language was deleted, fall back to the comic's original language
+        if (!_package.Manifest.Languages.Any(l => string.Equals(l.Code, _currentLanguage, StringComparison.OrdinalIgnoreCase)))
+            _currentLanguage = _package.Manifest.Metadata.DefaultLanguage;
+
+        // Clean any per-region display overrides pointing to a deleted language
+        var validLangs = new HashSet<string>(_package.Manifest.Languages.Select(l => l.Code), StringComparer.OrdinalIgnoreCase);
+        foreach (var key in _regionDisplayLanguages.Keys.ToList())
+        {
+            if (!validLangs.Contains(_regionDisplayLanguages[key]))
+                _regionDisplayLanguages.Remove(key);
+        }
 
         SyncAllTypePresetStyles();
-        RefreshFontCombo();
+        RebuildLanguageMenu();
+        LoadSelectedRegionIntoInspector();
         RenderCurrentPage();
-        _statusText.Text = "Updated RegionType font presets (font sizes remain dynamic per contour).";
+        _statusText.Text = "Updated languages and per-language font presets.";
     }
 
     private async Task StartNewProjectInteractiveAsync()
@@ -1062,13 +1063,15 @@ public sealed class EditorWindow : Window
         _suppressUiEvents = true;
         try
         {
-            _titleBox.Text = _package.Manifest.Metadata.Title;
+            Title = string.IsNullOrWhiteSpace(_package.Manifest.Metadata.Title)
+                ? "ComicISO Editor"
+                : $"ComicISO Editor — {_package.Manifest.Metadata.Title}";
             RebuildPageCards();
             if (_package.Manifest.Pages.Count > 0)
                 _pagesList.SelectedIndex = 0;
 
             RebuildLanguageMenu();
-            RefreshFontCombo();
+            RefreshRegionLangCombo();
         }
         finally
         {
@@ -1243,6 +1246,18 @@ public sealed class EditorWindow : Window
             File = $"locales/{code}.xml"
         });
         _package.Locales[code] = new ComicLocale { Language = code };
+
+        if (code is "ja" or "zh" or "ko" && !_languageFontPresets.ContainsKey(code))
+        {
+            _languageFontPresets[code] = new Dictionary<RegionType, string>
+            {
+                [RegionType.Speech] = "sys:Yu Gothic",
+                [RegionType.Thought] = "sys:Meiryo",
+                [RegionType.Shout] = "sys:Yu Gothic",
+                [RegionType.Caption] = "sys:Meiryo",
+                [RegionType.Sfx] = "sys:Yu Gothic"
+            };
+        }
 
         SwitchLanguage(code);
         _statusText.Text = $"Added language '{name}' ({code}).";
@@ -2080,12 +2095,13 @@ public sealed class EditorWindow : Window
         try
         {
             RefreshRegionsList();
+            RefreshRegionLangCombo();
 
             var hasRegion = _selectedRegion is not null;
             _regionIdBox.IsEnabled = hasRegion;
             _renameRegionIdBtn.IsEnabled = hasRegion;
+            _regionLangCombo.IsEnabled = hasRegion;
             _regionTypeCombo.IsEnabled = hasRegion;
-            _regionFontCombo.IsEnabled = hasRegion;
             _fontSizeSlider.IsEnabled = hasRegion;
             _fontSizeBox.IsEnabled = hasRegion;
             _rotationSlider.IsEnabled = hasRegion;
@@ -2114,23 +2130,26 @@ public sealed class EditorWindow : Window
             _rotationBox.Text = Math.Round(_selectedRegion.Rotation).ToString(CultureInfo.InvariantCulture);
             _autoFitCheck.IsChecked = _selectedRegion.AutoFit;
 
+            var activeLang = GetActiveLanguageForRegion(_selectedRegion.Id);
+            _regionLangCombo.SelectedItem = _package.Manifest.Languages.FirstOrDefault(
+                l => string.Equals(l.Code, activeLang, StringComparison.OrdinalIgnoreCase));
+
             var entry = FindLocaleEntry(_selectedRegion.Id);
             _regionTextBox.Text = entry?.Content ?? string.Empty;
             var fontSizeVal = entry?.FontSize ?? 0;
             _fontSizeSlider.Value = Math.Clamp(fontSizeVal, _fontSizeSlider.Minimum, _fontSizeSlider.Maximum);
             _fontSizeBox.Text = Math.Round(fontSizeVal).ToString(CultureInfo.InvariantCulture);
-
-            if (_regionFontCombo.ItemsSource is IEnumerable<FontChoice> choices)
-            {
-                _regionFontCombo.SelectedItem = choices.FirstOrDefault(
-                    c => string.Equals(c.FontId, entry?.FontId, StringComparison.OrdinalIgnoreCase))
-                    ?? choices.FirstOrDefault();
-            }
         }
         finally
         {
             _suppressUiEvents = false;
         }
+    }
+
+    private void RefreshRegionLangCombo()
+    {
+        _regionLangCombo.ItemsSource = _package.Manifest.Languages.ToList();
+        _regionLangCombo.DisplayMemberBinding = new Avalonia.Data.Binding(nameof(LanguageEntry.Name));
     }
 
     private void RefreshRegionsList()
@@ -2231,24 +2250,27 @@ public sealed class EditorWindow : Window
         return candidate;
     }
 
-    private void RefreshFontCombo()
+    private void BakeLanguageFontPresetsIntoLocales()
     {
-        var choices = new List<FontChoice> { new(null, "(Type preset font)", IsBuiltIn: false) };
-        var builtInIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var builtIn in ComicFontCatalog.BuiltInFonts)
-        {
-            builtInIds.Add(builtIn.Id);
-            choices.Add(new FontChoice(builtIn.Id, $"{builtIn.DisplayName} ({builtIn.Category})", IsBuiltIn: true));
-        }
+        var regionsById = _package.Layout.Pages
+            .SelectMany(p => p.Regions)
+            .ToDictionary(r => r.Id, StringComparer.OrdinalIgnoreCase);
 
-        foreach (var custom in _package.Manifest.Fonts)
+        foreach (var (langCode, langFonts) in _languageFontPresets)
         {
-            if (!builtInIds.Contains(custom.Id))
-                choices.Add(new FontChoice(custom.Id, $"{custom.Family} [Imported]", IsBuiltIn: false));
-        }
+            if (!_package.Locales.TryGetValue(langCode, out var locale))
+                continue;
 
-        _regionFontCombo.ItemsSource = choices;
-        _regionFontCombo.DisplayMemberBinding = new Avalonia.Data.Binding(nameof(FontChoice.Label));
+            foreach (var entry in locale.Entries)
+            {
+                if (string.IsNullOrWhiteSpace(entry.FontId) &&
+                    regionsById.TryGetValue(entry.RegionId, out var region) &&
+                    langFonts.TryGetValue(region.Type, out var fontId))
+                {
+                    entry.FontId = fontId;
+                }
+            }
+        }
     }
 
     private async Task ImportCustomFontAsync()
@@ -2275,21 +2297,9 @@ public sealed class EditorWindow : Window
 
             var entry = ComicFontCatalog.ImportCustomFont(_package, files[0].Name, ms.ToArray());
 
-            _suppressUiEvents = true;
-            try
-            {
-                RefreshFontCombo();
-                if (_selectedRegion is not null)
-                    GetOrCreateLocaleEntry(_selectedRegion.Id).FontId = entry.Id;
-            }
-            finally
-            {
-                _suppressUiEvents = false;
-            }
-
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
-            _statusText.Text = $"Imported & embedded custom font '{entry.Family}'.";
+            _statusText.Text = $"Imported & embedded custom font '{entry.Family}'. Assign it in Language → Languages & Fonts Manager.";
         }
         catch (Exception ex)
         {
@@ -2338,6 +2348,34 @@ public sealed class EditorWindow : Window
         return true;
     }
 
+    private LocaleEntry? ResolveEffectiveLocaleEntry(TextRegion region)
+    {
+        var activeLang = GetActiveLanguageForRegion(region.Id);
+        var entry = FindLocaleEntryForLanguage(region.Id, activeLang);
+        if (entry is null)
+            return null;
+
+        // If this language has a dedicated font set (e.g. Japanese CJK fonts), apply it cleanly!
+        if (string.IsNullOrWhiteSpace(entry.FontId) &&
+            _languageFontPresets.TryGetValue(activeLang, out var langFonts) &&
+            langFonts.TryGetValue(region.Type, out var langFontId))
+        {
+            return new LocaleEntry
+            {
+                RegionId = entry.RegionId,
+                Content = entry.Content,
+                FontId = langFontId,
+                FontSize = entry.FontSize,
+                WritingMode = entry.WritingMode,
+                Rotation = entry.Rotation,
+                OffsetX = entry.OffsetX,
+                OffsetY = entry.OffsetY
+            };
+        }
+
+        return entry;
+    }
+
     private void RenderCurrentPage()
     {
         if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
@@ -2361,12 +2399,16 @@ public sealed class EditorWindow : Window
 
         _package.Locales.TryGetValue(_currentLanguage, out var locale);
         var pageLayout = GetOrCreateCurrentPageLayout();
+        var regionsById = pageLayout?.Regions.ToDictionary(r => r.Id, StringComparer.OrdinalIgnoreCase)
+                          ?? new Dictionary<string, TextRegion>(StringComparer.OrdinalIgnoreCase);
 
         var options = new ComicRenderOptions
         {
             ShowRegionOutlines = false,
             HideText = _toggleTextBtn.IsChecked == true,
-            ResolveLocaleEntry = regionId => FindLocaleEntryForLanguage(regionId, GetActiveLanguageForRegion(regionId))
+            ResolveLocaleEntry = regionId => regionsById.TryGetValue(regionId, out var r)
+                ? ResolveEffectiveLocaleEntry(r)
+                : FindLocaleEntryForLanguage(regionId, GetActiveLanguageForRegion(regionId))
         };
 
         _renderer.RenderPage(canvas, new SKSize(targetW, targetH), artwork, page, pageLayout, _package.Layout, locale, fontCache, options);
@@ -2623,6 +2665,7 @@ public sealed class EditorWindow : Window
         SetBusy(true, $"Saving '{file.Name}'...", indeterminate: true);
         try
         {
+            BakeLanguageFontPresetsIntoLocales();
             await using var stream = await file.OpenWriteAsync();
             await Task.Run(() => ComicArchiveWriter.Save(_package, stream));
             _statusText.Text = $"Saved '{file.Name}' successfully.";
