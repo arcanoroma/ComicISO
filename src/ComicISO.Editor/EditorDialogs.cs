@@ -74,6 +74,76 @@ public static class EditorDialogs
         return decision;
     }
 
+    public static async Task<(string Code, string Name)?> ShowSelectComicLanguageDialogAsync(
+        Window owner,
+        string dialogTitle = "Lingua originale del fumetto")
+    {
+        (string Code, string Name)? result = null;
+        var dlg = CreateBaseDialog(dialogTitle, 420, 250);
+
+        var presets = new (string Code, string Name)[]
+        {
+            ("it", "Italiano"),
+            ("en", "English"),
+            ("fr", "Français"),
+            ("es", "Español"),
+            ("de", "Deutsch"),
+            ("ja", "日本語"),
+            ("pt", "Português")
+        };
+
+        var combo = new ComboBox
+        {
+            ItemsSource = presets.Select(p => $"{p.Name} ({p.Code})").ToList(),
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+
+        var customBox = new TextBox
+        {
+            PlaceholderText = "Oppure codice BCP-47 personalizzato (es. ko, zh, nl)"
+        };
+
+        var body = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = "Seleziona la lingua originale in cui è scritto il fumetto.\nVerrà usata per l'OCR e come lingua di partenza per tutte le traduzioni:",
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = Brushes.WhiteSmoke,
+                    FontSize = 12
+                },
+                combo,
+                customBox
+            }
+        };
+
+        var cancelBtn = new Button { Content = "Annulla" };
+        cancelBtn.Click += (_, _) => dlg.Close();
+
+        var okBtn = new Button { Content = "Conferma", Background = new SolidColorBrush(Color.Parse("#2D6CDF")), Foreground = Brushes.White };
+        okBtn.Click += (_, _) =>
+        {
+            var custom = (customBox.Text ?? string.Empty).Trim().ToLowerInvariant();
+            if (!string.IsNullOrWhiteSpace(custom))
+            {
+                result = (custom, custom.ToUpperInvariant());
+            }
+            else if (combo.SelectedIndex >= 0 && combo.SelectedIndex < presets.Length)
+            {
+                result = presets[combo.SelectedIndex];
+            }
+            dlg.Close();
+        };
+
+        dlg.Content = BuildDialogLayout(body, cancelBtn, okBtn);
+        await dlg.ShowDialog(owner);
+        return result;
+    }
+
     public static async Task<(string Code, string Name)?> ShowAddLanguageDialogAsync(Window owner)
     {
         (string Code, string Name)? result = null;

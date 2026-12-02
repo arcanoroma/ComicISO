@@ -132,8 +132,8 @@ public sealed class EditorWindow : Window
         Background = new SolidColorBrush(Color.Parse("#16181D"));
 
         // --- TOP MENU BAR (File / Language / Presets) ---
-        var fileNewItem = new MenuItem { Header = "_New Project" };
-        fileNewItem.Click += (_, _) => StartNewProject();
+        var fileNewItem = new MenuItem { Header = "_New Project..." };
+        fileNewItem.Click += async (_, _) => await StartNewProjectInteractiveAsync();
 
         var fileImportItem = new MenuItem { Header = "_Import (CBZ / CBR / PDF / Images)..." };
         fileImportItem.Click += async (_, _) => await ImportSourceAsync();
@@ -917,10 +917,21 @@ public sealed class EditorWindow : Window
     {
         _languageMenu.Items.Clear();
 
+        var origCode = _package.Manifest.Metadata.DefaultLanguage;
+        var origHeader = new MenuItem
+        {
+            Header = $"Source (Original): {origCode.ToUpperInvariant()}",
+            IsEnabled = false
+        };
+        _languageMenu.Items.Add(origHeader);
+        _languageMenu.Items.Add(new Separator());
+
         foreach (var lang in _package.Manifest.Languages)
         {
             var isCurrent = string.Equals(lang.Code, _currentLanguage, StringComparison.OrdinalIgnoreCase);
-            var item = new MenuItem { Header = isCurrent ? $"✓ {lang.Name} ({lang.Code})" : $"   {lang.Name} ({lang.Code})" };
+            var isOrig = string.Equals(lang.Code, origCode, StringComparison.OrdinalIgnoreCase);
+            var suffix = isOrig ? " [Original]" : string.Empty;
+            var item = new MenuItem { Header = isCurrent ? $"✓ {lang.Name} ({lang.Code}){suffix}" : $"   {lang.Name} ({lang.Code}){suffix}" };
             var code = lang.Code;
             item.Click += (_, _) => SwitchLanguage(code);
             _languageMenu.Items.Add(item);
@@ -1009,12 +1020,21 @@ public sealed class EditorWindow : Window
         _statusText.Text = "Updated RegionType font presets (font sizes remain dynamic per contour).";
     }
 
-    private void StartNewProject()
+    private async Task StartNewProjectInteractiveAsync()
+    {
+        var chosen = await EditorDialogs.ShowSelectComicLanguageDialogAsync(this, "Lingua originale del nuovo fumetto");
+        if (!chosen.HasValue)
+            return;
+
+        StartNewProject(chosen.Value.Code, chosen.Value.Name);
+    }
+
+    private void StartNewProject(string langCode = "it", string langName = "Italiano")
     {
         _cleanedRegionIds.Clear();
         ClearPenPath();
-        LoadPackage(CreateBlankPackage());
-        _statusText.Text = "Started a new project.";
+        LoadPackage(CreateBlankPackage(langCode, langName));
+        _statusText.Text = $"Started a new project (original language: {langName} [{langCode}]).";
     }
 
     // --- PACKAGE LOADING & PRESET STYLES ---
@@ -1344,9 +1364,24 @@ public sealed class EditorWindow : Window
     {
         try
         {
+            var props = e.GetCurrentPoint(_canvasImage).Properties;
             var controlPos = e.GetPosition(_canvasImage);
             var overlayPos = e.GetPosition(_regionOverlay);
             _regionOverlay.SpinnerPosition = overlayPos;
+
+            // Right-click on a language tag opens context menu (Clear text for tag / Clear all / Re-translate)
+            if (props.IsRightButtonPressed)
+            {
+                if (_regionOverlay.HitTestLanguageTag(overlayPos, out var ctxRegion, out var ctxLang) && ctxRegion is not null)
+                {
+                    ShowLanguageTagContextMenu(ctxRegion, ctxLang, overlayPos);
+                    e.Handled = true;
+                }
+                return;
+            }
+
+            if (!props.IsLeftButtonPressed)
+                return;
 
             if (_regionOverlay.HitTestDeleteButton(overlayPos))
             {
@@ -1397,6 +1432,58 @@ public sealed class EditorWindow : Window
         }
     }
 
+    private void ShowLanguageTagContextMenu(TextRegion region, string langCode, Point overlayPos)
+    {
+        var upper = langCode.ToUpperInvariant();
+        var origLang = _package.Manifest.Metadata.DefaultLanguage;
+
+        var clearThisItem = new MenuItem { Header = $"Cancella testo [{upper}] di questo contorno ({region.Id})" };
+        clearThisItem.Click += (_, _) =>
+        {
+            if (_package.Locales.TryGetValue(langCode, out var loc))
+                loc.Entries.RemoveAll(e => string.Equals(e.RegionId, region.Id, StringComparison.OrdinalIgnoreCase));
+
+            _selectedRegion = region;
+            LoadSelectedRegionIntoInspector();
+            RenderCurrentPage();
+            _statusText.Text = $"Cancellato il testo [{upper}] dal contorno '{region.Id}'.";
+        };
+
+        var clearAllItem = new MenuItem { Header = $"Cancella TUTTO il testo [{upper}] del fumetto" };
+        clearAllItem.Click += (_, _) =>
+        {
+            if (_package.Locales.TryGetValue(langCode, out var loc))
+                loc.Entries.Clear();
+
+            LoadSelectedRegionIntoInspector();
+            RenderCurrentPage();
+            _statusText.Text = $"Cancellati tutti i testi della lingua [{upper}] nel fumetto.";
+        };
+
+        var menu = new ContextMenu
+        {
+            Items = { clearThisItem, clearAllItem }
+        };
+
+        if (!string.Equals(langCode, origLang, StringComparison.OrdinalIgnoreCase))
+        {
+            var retranslateItem = new MenuItem { Header = $"Ri-traduci [{upper}] da [{origLang.ToUpperInvariant()}]" };
+            retranslateItem.Click += async (_, _) => await RetranslateRegionFromProjectSourceAsync(region, langCode, overlayPos);
+            menu.Items.Add(new Separator());
+            menu.Items.Add(retranslateItem);
+        }
+
+        menu.Open(_canvasImage);
+    }
+
+    private async Task RetranslateRegionFromProjectSourceAsync(TextRegion region, string targetLang, Point overlayPos)
+    {
+        if (_package.Locales.TryGetValue(targetLang, out var loc))
+            loc.Entries.RemoveAll(e => string.Equals(e.RegionId, region.Id, StringComparison.OrdinalIgnoreCase));
+
+        await HandleLanguageTagClickAsync(region, targetLang, overlayPos);
+    }
+
     private async Task HandleLanguageTagClickAsync(TextRegion region, string langCode, Point overlayPos)
     {
         await _operationGate.WaitAsync();
@@ -1410,22 +1497,18 @@ public sealed class EditorWindow : Window
 
             if (!hasText)
             {
-                // Find any existing language on this region that has text to translate FROM
-                var sourceEntry = _package.Locales
-                    .Where(kv => !string.Equals(kv.Key, langCode, StringComparison.OrdinalIgnoreCase))
-                    .Select(kv => (Lang: kv.Key, Entry: kv.Value.Entries.FirstOrDefault(e =>
-                        string.Equals(e.RegionId, region.Id, StringComparison.OrdinalIgnoreCase) &&
-                        !string.IsNullOrWhiteSpace(e.Content))))
-                    .FirstOrDefault(x => x.Entry is not null);
+                // Always prioritize the comic's declared original source language!
+                var sourceLang = ResolveSourceLanguageForRegion(region.Id, langCode);
+                var sourceEntry = sourceLang is not null ? FindLocaleEntryForLanguage(region.Id, sourceLang) : null;
 
-                if (sourceEntry.Entry is not null)
+                if (sourceLang is not null && sourceEntry is not null && !string.IsNullOrWhiteSpace(sourceEntry.Content))
                 {
                     SetPointerSpinner(PointerSpinnerPhase.Translating, overlayPos);
-                    SetBusy(true, $"Translating '{region.Id}' ({sourceEntry.Lang} → {langCode})...", indeterminate: true);
+                    SetBusy(true, $"Translating '{region.Id}' ({sourceLang} → {langCode})...", indeterminate: true);
                     try
                     {
                         var provider = ComicTranslator.CreateProvider(_translationSettings);
-                        var translated = await provider.TranslateAsync(sourceEntry.Entry.Content, sourceEntry.Lang, langCode);
+                        var translated = await provider.TranslateAsync(sourceEntry.Content, sourceLang, langCode);
                         if (!string.IsNullOrWhiteSpace(translated))
                             SetRegionTextForLanguage(region.Id, langCode, translated);
                     }
@@ -1450,6 +1533,29 @@ public sealed class EditorWindow : Window
         {
             _operationGate.Release();
         }
+    }
+
+    private string? ResolveSourceLanguageForRegion(string regionId, string excludeTargetLang)
+    {
+        // 1. Authoritative project original language declared at import/creation
+        var projectOrig = _package.Manifest.Metadata.DefaultLanguage;
+        if (!string.Equals(projectOrig, excludeTargetLang, StringComparison.OrdinalIgnoreCase))
+        {
+            var origEntry = FindLocaleEntryForLanguage(regionId, projectOrig);
+            if (origEntry is not null && !string.IsNullOrWhiteSpace(origEntry.Content))
+                return projectOrig;
+        }
+
+        // 2. Fallback to any other non-empty language on this region
+        foreach (var kv in _package.Locales)
+        {
+            if (string.Equals(kv.Key, excludeTargetLang, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (kv.Value.Entries.Any(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(e.Content)))
+                return kv.Key;
+        }
+
+        return null;
     }
 
     private string GetActiveLanguageForRegion(string regionId) =>
@@ -1494,7 +1600,7 @@ public sealed class EditorWindow : Window
                 return;
 
             var originalCopy = originalBytes.ToArray();
-            var lang = _currentLanguage;
+            var lang = _package.Manifest.Metadata.DefaultLanguage; // Always OCR in the comic's declared original language!
 
             // Phase 1: Yellow spinning ring while tracing bubble contour
             SetPointerSpinner(PointerSpinnerPhase.TracingContour, overlayPos);
@@ -1538,7 +1644,8 @@ public sealed class EditorWindow : Window
 
             if (!string.IsNullOrWhiteSpace(recognizedText))
             {
-                SetRegionText(region.Id, recognizedText);
+                SetRegionTextForLanguage(region.Id, lang, recognizedText);
+                _regionDisplayLanguages[region.Id] = lang;
                 await AutoTranslateRegionToOtherLanguagesAsync(region.Id, lang, recognizedText, targetPackage);
             }
 
@@ -1741,7 +1848,7 @@ public sealed class EditorWindow : Window
 
             var region = _selectedRegion;
             var originalCopy = originalBytes.ToArray();
-            var lang = _currentLanguage;
+            var lang = _package.Manifest.Metadata.DefaultLanguage; // Always OCR in the comic's declared original language!
 
             SetPointerSpinner(PointerSpinnerPhase.RunningOcr);
             SetBusy(true, $"Running OCR & cleaning '{region.Id}'...", indeterminate: true);
@@ -1783,15 +1890,16 @@ public sealed class EditorWindow : Window
 
     private string? ResolveTranslationSourceLanguage()
     {
-        var preferred = _translationSettings.SourceLanguage;
-        if (!string.Equals(preferred, _currentLanguage, StringComparison.OrdinalIgnoreCase) &&
-            _package.Locales.TryGetValue(preferred, out var prefLoc) &&
-            prefLoc.Entries.Any(e => !string.IsNullOrWhiteSpace(e.Content)))
+        // Always prioritize the comic's declared original language!
+        var projectOrig = _package.Manifest.Metadata.DefaultLanguage;
+        if (!string.Equals(projectOrig, _currentLanguage, StringComparison.OrdinalIgnoreCase) &&
+            _package.Locales.TryGetValue(projectOrig, out var origLoc) &&
+            origLoc.Entries.Any(e => !string.IsNullOrWhiteSpace(e.Content)))
         {
-            return preferred;
+            return projectOrig;
         }
 
-        // Fall back to any other language in the comic that actually has text
+        // Fall back to any other language in the comic that has text
         var other = _package.Locales.FirstOrDefault(kv =>
             !string.Equals(kv.Key, _currentLanguage, StringComparison.OrdinalIgnoreCase) &&
             kv.Value.Entries.Any(e => !string.IsNullOrWhiteSpace(e.Content)));
@@ -2338,16 +2446,20 @@ public sealed class EditorWindow : Window
         if (paths.Count == 0)
             return;
 
-        await ImportPathsAsync(paths);
+        var chosenLang = await EditorDialogs.ShowSelectComicLanguageDialogAsync(this, "Lingua originale del fumetto importato");
+        if (!chosenLang.HasValue)
+            return;
+
+        await ImportPathsAsync(paths, chosenLang.Value.Code, chosenLang.Value.Name);
     }
 
-    private async Task ImportPathsAsync(List<string> paths)
+    private async Task ImportPathsAsync(List<string> paths, string sourceLangCode = "it", string sourceLangName = "Italiano")
     {
         var title = Directory.Exists(paths[0])
             ? new DirectoryInfo(paths[0]).Name
             : Path.GetFileNameWithoutExtension(paths[0]);
 
-        // Initialize an empty live package immediately so pages stream in while user works!
+        // Initialize an empty live package with the declared original language!
         var livePkg = new ComicPackage
         {
             Manifest = new ComicManifest
@@ -2355,16 +2467,26 @@ public sealed class EditorWindow : Window
                 Metadata = new ComicMetadata
                 {
                     Title = string.IsNullOrWhiteSpace(title) ? "Untitled Comic" : title,
-                    DefaultLanguage = "it",
+                    DefaultLanguage = sourceLangCode,
                     Year = DateTime.UtcNow.Year
                 },
-                Languages = [new LanguageEntry { Code = "it", Name = "Italiano", File = "locales/it.xml" }]
+                Languages = [new LanguageEntry { Code = sourceLangCode, Name = sourceLangName, File = $"locales/{sourceLangCode}.xml" }]
             },
             Layout = new ComicLayout()
         };
-        livePkg.Locales["it"] = new ComicLocale { Language = "it", Metadata = new LocaleMetadata { Title = livePkg.Manifest.Metadata.Title } };
+        livePkg.Locales[sourceLangCode] = new ComicLocale
+        {
+            Language = sourceLangCode,
+            Metadata = new LocaleMetadata { Title = livePkg.Manifest.Metadata.Title }
+        };
 
         LoadPackage(livePkg);
+
+        var importOpts = new ImportOptions
+        {
+            DefaultLanguageCode = sourceLangCode,
+            DefaultLanguageName = sourceLangName
+        };
 
         var importedCount = 0;
         SetBusy(true, "Opening source...", indeterminate: true, blockTools: false);
@@ -2433,10 +2555,10 @@ public sealed class EditorWindow : Window
         try
         {
             await Task.Run(() => paths.Count == 1
-                ? ComicImporter.ImportFromPath(paths[0], progress: progress)
-                : ComicImporter.ImportFromImageFiles(paths, title, progress: progress));
+                ? ComicImporter.ImportFromPath(paths[0], importOpts, progress: progress)
+                : ComicImporter.ImportFromImageFiles(paths, title, importOpts, progress: progress));
 
-            _statusText.Text = $"Import complete — {_package.Manifest.Pages.Count} page(s) ready.";
+            _statusText.Text = $"Import complete — {_package.Manifest.Pages.Count} page(s) ready (original language: {sourceLangName} [{sourceLangCode}]).";
         }
         catch (Exception ex)
         {
@@ -2524,7 +2646,7 @@ public sealed class EditorWindow : Window
         Margin = new Thickness(12, 10, 12, 6)
     };
 
-    private static ComicPackage CreateBlankPackage()
+    private static ComicPackage CreateBlankPackage(string langCode = "it", string langName = "Italiano")
     {
         using var surface = SKSurface.Create(new SKImageInfo(900, 1260));
         var c = surface.Canvas;
@@ -2546,8 +2668,8 @@ public sealed class EditorWindow : Window
         {
             Manifest = new ComicManifest
             {
-                Metadata = new ComicMetadata { Title = "New Comic", DefaultLanguage = "it", CoverPage = "p001" },
-                Languages = [new LanguageEntry { Code = "it", Name = "Italiano", File = "locales/it.xml" }],
+                Metadata = new ComicMetadata { Title = "New Comic", DefaultLanguage = langCode, CoverPage = "p001" },
+                Languages = [new LanguageEntry { Code = langCode, Name = langName, File = $"locales/{langCode}.xml" }],
                 Pages = [new PageEntry { Id = "p001", File = "pages/001.webp", Width = 900, Height = 1260 }]
             },
             Layout = new ComicLayout
@@ -2555,7 +2677,7 @@ public sealed class EditorWindow : Window
                 Pages = [new PageLayout { PageId = "p001" }]
             }
         };
-        pkg.Locales["it"] = new ComicLocale { Language = "it" };
+        pkg.Locales[langCode] = new ComicLocale { Language = langCode };
         pkg.Pages["pages/001.webp"] = bytes;
         return pkg;
     }
