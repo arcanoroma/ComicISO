@@ -13,6 +13,8 @@ namespace ComicISO.AI;
 /// </summary>
 public sealed partial class TesseractOcrProvider : IOcrProvider
 {
+    // Native Tesseract/Leptonica is not thread-safe for concurrent engine instances on Windows
+    private static readonly object NativeOcrLock = new();
     private readonly string _tessDataPath;
 
     public TesseractOcrProvider(string? tessDataPath = null)
@@ -39,11 +41,14 @@ public sealed partial class TesseractOcrProvider : IOcrProvider
 
         try
         {
-            using var engine = new TesseractEngine(_tessDataPath, tessLang, EngineMode.Default);
-            using var pix = Pix.LoadFromMemory(cropPng);
-            using var page = engine.Process(pix, PageSegMode.Auto);
-            var raw = page.GetText();
-            return CleanOcrText(raw);
+            lock (NativeOcrLock)
+            {
+                using var engine = new TesseractEngine(_tessDataPath, tessLang, EngineMode.Default);
+                using var pix = Pix.LoadFromMemory(cropPng);
+                using var page = engine.Process(pix, PageSegMode.Auto);
+                var raw = page.GetText();
+                return CleanOcrText(raw);
+            }
         }
         catch
         {

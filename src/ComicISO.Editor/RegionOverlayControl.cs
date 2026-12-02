@@ -7,6 +7,18 @@ using ComicISO.Format.Models;
 namespace ComicISO.Editor;
 
 /// <summary>
+/// Active operation phase rendered as a color-coded spinning ring around the cursor:
+/// Yellow = tracing contour, Blue = running OCR, Green = translating text.
+/// </summary>
+public enum PointerSpinnerPhase
+{
+    None,
+    TracingContour,
+    RunningOcr,
+    Translating
+}
+
+/// <summary>
 /// Control point for the manual Pen Tool (sharp corner when handles equal Position,
 /// smooth cubic Bézier curve when dragged).
 /// </summary>
@@ -37,6 +49,7 @@ public sealed class RegionOverlayControl : Control
 {
     private readonly DispatcherTimer _timer;
     private double _dashOffset;
+    private double _spinnerAngle;
     private Point? _deleteButtonCenter;
     private const double DeleteButtonRadius = 11.0;
 
@@ -45,6 +58,8 @@ public sealed class RegionOverlayControl : Control
     public IReadOnlyList<PenAnchor> PenAnchors { get; set; } = [];
     public Point2D? PenHoverPoint { get; set; }
     public bool PenHoverClosesPath { get; set; }
+    public PointerSpinnerPhase SpinnerPhase { get; set; } = PointerSpinnerPhase.None;
+    public Point? SpinnerPosition { get; set; }
     public double PageWidth { get; set; } = 1;
     public double PageHeight { get; set; } = 1;
     public bool ShowOutlines { get; set; } = true;
@@ -52,13 +67,19 @@ public sealed class RegionOverlayControl : Control
     public RegionOverlayControl()
     {
         IsHitTestVisible = false;
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(55) };
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _timer.Tick += (_, _) =>
         {
-            if (!ShowOutlines || (Regions.Count == 0 && PenAnchors.Count == 0))
+            var hasSpinner = SpinnerPhase != PointerSpinnerPhase.None;
+            var hasOutlines = ShowOutlines && (Regions.Count > 0 || PenAnchors.Count > 0);
+            if (!hasSpinner && !hasOutlines)
                 return;
 
-            _dashOffset = (_dashOffset + 1.2) % 24.0;
+            if (hasOutlines)
+                _dashOffset = (_dashOffset + 0.9) % 24.0;
+            if (hasSpinner)
+                _spinnerAngle = (_spinnerAngle + 14.0) % 360.0;
+
             InvalidateVisual();
         };
         _timer.Start();
@@ -84,7 +105,10 @@ public sealed class RegionOverlayControl : Control
         _deleteButtonCenter = null;
 
         if (!ShowOutlines || PageWidth <= 0 || PageHeight <= 0 || Bounds.Width <= 0 || Bounds.Height <= 0)
+        {
+            DrawPointerSpinner(context);
             return;
+        }
 
         var scaleX = Bounds.Width / PageWidth;
         var scaleY = Bounds.Height / PageHeight;
@@ -109,6 +133,50 @@ public sealed class RegionOverlayControl : Control
         {
             DrawPenPreview(context, scaleX, scaleY);
         }
+
+        DrawPointerSpinner(context);
+    }
+
+    private void DrawPointerSpinner(DrawingContext context)
+    {
+        if (SpinnerPhase == PointerSpinnerPhase.None || Bounds.Width <= 0 || Bounds.Height <= 0)
+            return;
+
+        var center = SpinnerPosition ?? new Point(Bounds.Width / 2.0, Bounds.Height / 2.0);
+        var color = SpinnerPhase switch
+        {
+            PointerSpinnerPhase.TracingContour => Color.FromRgb(255, 208, 0),   // Yellow
+            PointerSpinnerPhase.RunningOcr => Color.FromRgb(59, 155, 255),      // Blue
+            PointerSpinnerPhase.Translating => Color.FromRgb(46, 230, 107),     // Green
+            _ => Colors.White
+        };
+
+        const double radius = 15.0;
+
+        // Subtle dark halo so the spinning ring is always visible on both white bubbles and dark art
+        var trackPen = new Pen(new SolidColorBrush(Color.FromArgb(150, 12, 14, 20)), 5.0);
+        context.DrawEllipse(null, trackPen, center, radius, radius);
+
+        // Draw a crisp 250-degree rotating arc around the cursor
+        const double sweepDeg = 250.0;
+        const int segments = 18;
+        var arcGeo = new StreamGeometry();
+        using (var ctx = arcGeo.Open())
+        {
+            for (var i = 0; i <= segments; i++)
+            {
+                var rad = (_spinnerAngle + sweepDeg * i / segments) * Math.PI / 180.0;
+                var pt = new Point(center.X + radius * Math.Cos(rad), center.Y + radius * Math.Sin(rad));
+                if (i == 0)
+                    ctx.BeginFigure(pt, isFilled: false);
+                else
+                    ctx.LineTo(pt);
+            }
+            ctx.EndFigure(isClosed: false);
+        }
+
+        var arcPen = new Pen(new SolidColorBrush(color), 3.4, lineCap: PenLineCap.Round);
+        context.DrawGeometry(null, arcPen, arcGeo);
     }
 
     private void DrawShape(

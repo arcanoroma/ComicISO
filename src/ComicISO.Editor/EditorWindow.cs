@@ -35,6 +35,7 @@ public sealed class EditorWindow : Window
     private readonly IInpaintingProvider _bubbleCleaner = new SmartFillBubbleCleaner();
     private readonly IOcrProvider _ocrProvider = new TesseractOcrProvider();
     private readonly IPointBubbleSegmenter _pointSegmenter = new SmartBubbleSegmenter();
+    private readonly SemaphoreSlim _operationGate = new(1, 1);
 
     // Menu & Photoshop-style square icon toolbar
     private readonly MenuItem _languageMenu;
@@ -540,7 +541,7 @@ public sealed class EditorWindow : Window
         _cleanBubbleBtn.Click += (_, _) => CleanSelectedBubble();
 
         _deleteRegionBtn = new Button { Content = "Delete Region (Restore Art)", HorizontalAlignment = HorizontalAlignment.Stretch };
-        _deleteRegionBtn.Click += (_, _) => DeleteSelectedRegion();
+        _deleteRegionBtn.Click += async (_, _) => await DeleteSelectedRegionAsync();
 
         var regionIdRow = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(_renameRegionIdBtn, Dock.Right);
@@ -665,15 +666,15 @@ public sealed class EditorWindow : Window
 
         Content = root;
 
-        KeyDown += (_, e) =>
+        KeyDown += async (_, e) =>
         {
             if (_penAnchors.Count == 0)
                 return;
 
             if (e.Key == Key.Enter && _penAnchors.Count >= 3)
             {
-                CommitPenPath();
                 e.Handled = true;
+                await CommitPenPathAsync(_regionOverlay.SpinnerPosition);
             }
             else if (e.Key == Key.Escape)
             {
@@ -1196,9 +1197,36 @@ public sealed class EditorWindow : Window
         _statusText.Text = $"Added language '{name}' ({code}).";
     }
 
-    // --- NON-DESTRUCTIVE PAGE ARTWORK REBUILD ---
+    // --- NON-DESTRUCTIVE PAGE ARTWORK REBUILD (THREAD-SAFE SNAPSHOTS) ---
 
-    private void RebuildPageArtwork(string pageId)
+    private async Task RebuildPageArtworkAsync(string pageId)
+    {
+        var page = _package.Manifest.Pages.FirstOrDefault(p => string.Equals(p.Id, pageId, StringComparison.OrdinalIgnoreCase));
+        if (page is null || !_originalPages.TryGetValue(page.File, out var originalBytes))
+            return;
+
+        // Snapshot everything needed on the UI thread so background work NEVER touches live collections
+        var pageFile = page.File;
+        var sourceCopy = originalBytes.ToArray();
+        var pageLayout = _package.Layout.Pages.FirstOrDefault(p => string.Equals(p.PageId, pageId, StringComparison.OrdinalIgnoreCase));
+        var shapesToClean = pageLayout is null
+            ? []
+            : pageLayout.Regions.Where(r => _cleanedRegionIds.Contains(r.Id)).Select(r => r.Shape).ToList();
+        var targetPackage = _package;
+
+        var rebuilt = await Task.Run(() =>
+        {
+            var currentBytes = sourceCopy;
+            foreach (var shape in shapesToClean)
+                currentBytes = _bubbleCleaner.CleanRegion(currentBytes, shape);
+            return currentBytes;
+        });
+
+        if (ReferenceEquals(_package, targetPackage))
+            _package.Pages[pageFile] = rebuilt;
+    }
+
+    private void RebuildPageArtworkSync(string pageId)
     {
         var page = _package.Manifest.Pages.FirstOrDefault(p => string.Equals(p.Id, pageId, StringComparison.OrdinalIgnoreCase));
         if (page is null || !_originalPages.TryGetValue(page.File, out var originalBytes))
@@ -1209,7 +1237,7 @@ public sealed class EditorWindow : Window
 
         if (pageLayout is not null)
         {
-            foreach (var region in pageLayout.Regions)
+            foreach (var region in pageLayout.Regions.ToList())
             {
                 if (_cleanedRegionIds.Contains(region.Id))
                     currentBytes = _bubbleCleaner.CleanRegion(currentBytes, region.Shape);
@@ -1219,81 +1247,105 @@ public sealed class EditorWindow : Window
         _package.Pages[page.File] = currentBytes;
     }
 
+    private void SetPointerSpinner(PointerSpinnerPhase phase, Point? position = null)
+    {
+        _regionOverlay.SpinnerPhase = phase;
+        if (position.HasValue)
+            _regionOverlay.SpinnerPosition = position.Value;
+        _regionOverlay.InvalidateVisual();
+    }
+
     // --- CANVAS INTERACTION (RED X, MAGIC WAND, PEN TOOL, SELECT) ---
 
     private async void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        var controlPos = e.GetPosition(_canvasImage);
-
-        if (_regionOverlay.HitTestDeleteButton(e.GetPosition(_regionOverlay)))
+        try
         {
-            DeleteSelectedRegion();
-            e.Handled = true;
-            return;
-        }
+            var controlPos = e.GetPosition(_canvasImage);
+            var overlayPos = e.GetPosition(_regionOverlay);
+            _regionOverlay.SpinnerPosition = overlayPos;
 
-        if (!TryMapPointerToPage(controlPos, out var pt))
-            return;
-
-        if (_currentTool == EditorTool.Select)
-        {
-            SelectRegionAt(pt);
-            return;
-        }
-
-        if (_currentTool == EditorTool.MagicWand)
-        {
-            await SmartSelectAtPointAsync(pt);
-            return;
-        }
-
-        if (_currentTool == EditorTool.PenTool)
-        {
-            if (_penAnchors.Count >= 3 && (IsNearFirstPenAnchor(controlPos) || e.ClickCount >= 2))
+            if (_regionOverlay.HitTestDeleteButton(overlayPos))
             {
-                CommitPenPath();
+                await DeleteSelectedRegionAsync();
+                e.Handled = true;
                 return;
             }
 
-            _penAnchors.Add(new PenAnchor(pt));
-            _isDraggingPenHandle = true;
-            SyncPenOverlay();
-            _statusText.Text = $"Pen Tool: {_penAnchors.Count} point(s) — click for corner, drag for Bézier, click first point or Enter to close.";
+            if (!TryMapPointerToPage(controlPos, out var pt))
+                return;
+
+            if (_currentTool == EditorTool.Select)
+            {
+                SelectRegionAt(pt);
+                return;
+            }
+
+            if (_currentTool == EditorTool.MagicWand)
+            {
+                await SmartSelectAtPointAsync(pt, overlayPos);
+                return;
+            }
+
+            if (_currentTool == EditorTool.PenTool)
+            {
+                if (_penAnchors.Count >= 3 && (IsNearFirstPenAnchor(controlPos) || e.ClickCount >= 2))
+                {
+                    await CommitPenPathAsync(overlayPos);
+                    return;
+                }
+
+                _penAnchors.Add(new PenAnchor(pt));
+                _isDraggingPenHandle = true;
+                SyncPenOverlay();
+                _statusText.Text = $"Pen Tool: {_penAnchors.Count} point(s) — click for corner, drag for Bézier, click first point or Enter to close.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = $"Canvas error: {ex.Message}";
         }
     }
 
-    private async Task SmartSelectAtPointAsync(Point2D clickPoint)
+    private async Task SmartSelectAtPointAsync(Point2D clickPoint, Point overlayPos)
     {
-        if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
-            return;
-
-        var page = _package.Manifest.Pages[_currentPageIndex];
-        if (!_originalPages.TryGetValue(page.File, out var originalBytes))
-            return;
-
-        var pageLayout = GetOrCreateCurrentPageLayout();
-        if (pageLayout is null)
-            return;
-
-        var lang = _currentLanguage;
-        SetBusy(true, "Magic Wand: tracing contour & running OCR...", indeterminate: true);
+        await _operationGate.WaitAsync();
         try
         {
-            var (detected, recognizedText) = await Task.Run(() =>
-            {
-                var bubble = _pointSegmenter.SegmentAtPoint(originalBytes, clickPoint);
-                if (bubble is null)
-                    return ((DetectedBubble?)null, string.Empty);
+            if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
+                return;
 
-                var ocrText = _ocrProvider.RecognizeText(originalBytes, bubble.Shape, lang);
-                return (bubble, ocrText);
-            });
+            var targetPackage = _package;
+            var page = _package.Manifest.Pages[_currentPageIndex];
+            if (!_originalPages.TryGetValue(page.File, out var originalBytes))
+                return;
 
-            if (detected is null)
+            var originalCopy = originalBytes.ToArray();
+            var lang = _currentLanguage;
+
+            // Phase 1: Yellow spinning ring while tracing bubble contour
+            SetPointerSpinner(PointerSpinnerPhase.TracingContour, overlayPos);
+            SetBusy(true, "Magic Wand: tracing contour...", indeterminate: true);
+
+            var detected = await Task.Run(() => _pointSegmenter.SegmentAtPoint(originalCopy, clickPoint));
+            if (detected is null || !ReferenceEquals(_package, targetPackage))
             {
-                _statusText.Text = "No enclosed bubble found at that point. Try clicking inside a bubble or switch to Pen Tool.";
+                if (detected is null)
+                    _statusText.Text = "No enclosed bubble found at that point. Try clicking inside a bubble or switch to Pen Tool.";
                 return;
             }
+
+            // Phase 2: Blue spinning ring while running OCR
+            SetPointerSpinner(PointerSpinnerPhase.RunningOcr);
+            SetBusy(true, "Magic Wand: reading text with OCR...", indeterminate: true);
+
+            var recognizedText = await Task.Run(() => _ocrProvider.RecognizeText(originalCopy, detected.Shape, lang));
+            if (!ReferenceEquals(_package, targetPackage))
+                return;
+
+            var pageLayout = GetOrCreateCurrentPageLayout();
+            if (pageLayout is null)
+                return;
 
             var regionId = GenerateUniqueRegionId(pageLayout);
             var region = new TextRegion
@@ -1309,7 +1361,7 @@ public sealed class EditorWindow : Window
 
             pageLayout.Regions.Add(region);
             _cleanedRegionIds.Add(region.Id);
-            await Task.Run(() => RebuildPageArtwork(page.Id));
+            await RebuildPageArtworkAsync(page.Id);
 
             if (!string.IsNullOrWhiteSpace(recognizedText))
                 SetRegionText(region.Id, recognizedText);
@@ -1323,12 +1375,20 @@ public sealed class EditorWindow : Window
         }
         finally
         {
+            SetPointerSpinner(PointerSpinnerPhase.None);
             SetBusy(false);
+            _operationGate.Release();
         }
     }
 
     private void OnCanvasPointerMoved(object? sender, PointerEventArgs e)
     {
+        // Keep spinning indicator anchored right on the cursor as the mouse moves!
+        var overlayPos = e.GetPosition(_regionOverlay);
+        _regionOverlay.SpinnerPosition = overlayPos;
+        if (_regionOverlay.SpinnerPhase != PointerSpinnerPhase.None)
+            _regionOverlay.InvalidateVisual();
+
         if (_currentTool != EditorTool.PenTool || _penAnchors.Count == 0)
             return;
 
@@ -1382,58 +1442,63 @@ public sealed class EditorWindow : Window
         return (dx * dx + dy * dy) <= 14.0 * 14.0;
     }
 
-    private async void CommitPenPath()
+    private async Task CommitPenPathAsync(Point? overlayPos = null)
     {
-        var pageLayout = GetOrCreateCurrentPageLayout();
-        if (pageLayout is null || _penAnchors.Count < 3)
+        await _operationGate.WaitAsync();
+        try
         {
-            ClearPenPath();
-            return;
-        }
-
-        var shape = RegionOverlayControl.SamplePenPathToPolygon(_penAnchors);
-        ClearPenPath();
-
-        var regionId = GenerateUniqueRegionId(pageLayout);
-        var region = new TextRegion
-        {
-            Id = regionId,
-            Type = RegionType.Speech,
-            StyleId = EnsureStyleForRegionType(RegionType.Speech),
-            ZIndex = pageLayout.Regions.Count + 1,
-            AutoFit = true,
-            Shape = shape,
-            Padding = new RegionPadding(10, 14, 10, 14)
-        };
-
-        pageLayout.Regions.Add(region);
-        _selectedRegion = region;
-
-        // Run OCR on original artwork & clean non-destructively (red ✕ restores original!)
-        var page = _package.Manifest.Pages[_currentPageIndex];
-        if (_originalPages.TryGetValue(page.File, out var originalBytes))
-        {
-            var lang = _currentLanguage;
-            SetBusy(true, $"Running OCR & cleaning '{region.Id}'...", indeterminate: true);
-            try
+            var pageLayout = GetOrCreateCurrentPageLayout();
+            if (pageLayout is null || _penAnchors.Count < 3)
             {
-                var recognized = await Task.Run(() => _ocrProvider.RecognizeText(originalBytes, region.Shape, lang));
+                ClearPenPath();
+                return;
+            }
+
+            var shape = RegionOverlayControl.SamplePenPathToPolygon(_penAnchors);
+            ClearPenPath();
+
+            var regionId = GenerateUniqueRegionId(pageLayout);
+            var region = new TextRegion
+            {
+                Id = regionId,
+                Type = RegionType.Speech,
+                StyleId = EnsureStyleForRegionType(RegionType.Speech),
+                ZIndex = pageLayout.Regions.Count + 1,
+                AutoFit = true,
+                Shape = shape,
+                Padding = new RegionPadding(10, 14, 10, 14)
+            };
+
+            pageLayout.Regions.Add(region);
+            _selectedRegion = region;
+
+            var page = _package.Manifest.Pages[_currentPageIndex];
+            if (_originalPages.TryGetValue(page.File, out var originalBytes))
+            {
+                var originalCopy = originalBytes.ToArray();
+                var lang = _currentLanguage;
+                SetPointerSpinner(PointerSpinnerPhase.RunningOcr, overlayPos);
+                SetBusy(true, $"Running OCR & cleaning '{region.Id}'...", indeterminate: true);
+
+                var recognized = await Task.Run(() => _ocrProvider.RecognizeText(originalCopy, region.Shape, lang));
                 if (!string.IsNullOrWhiteSpace(recognized))
                     SetRegionText(region.Id, recognized);
 
                 _cleanedRegionIds.Add(region.Id);
-                await Task.Run(() => RebuildPageArtwork(page.Id));
+                await RebuildPageArtworkAsync(page.Id);
             }
-            finally
-            {
-                SetBusy(false);
-            }
-        }
 
-        LoadSelectedRegionIntoInspector();
-        RenderCurrentPage();
-        _regionTextBox.Focus();
-        _statusText.Text = $"Created contour '{region.Id}' + cleaned (click red ✕ to delete & restore original art).";
+            LoadSelectedRegionIntoInspector();
+            RenderCurrentPage();
+            _regionTextBox.Focus();
+            _statusText.Text = $"Created contour '{region.Id}' + cleaned (click red ✕ to delete & restore original art).";
+        }
+        finally
+        {
+            SetPointerSpinner(PointerSpinnerPhase.None);
+            SetBusy(false);
+            _operationGate.Release();
+        }
     }
 
     private void ClearPenPath()
@@ -1470,21 +1535,26 @@ public sealed class EditorWindow : Window
 
     private async Task OcrAndCleanSelectedBubbleAsync()
     {
-        if (_selectedRegion is null || _currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
-            return;
-
-        var page = _package.Manifest.Pages[_currentPageIndex];
-        if (!_originalPages.TryGetValue(page.File, out var originalBytes))
-            return;
-
-        var region = _selectedRegion;
-        var lang = _currentLanguage;
-        SetBusy(true, $"Running OCR & cleaning '{region.Id}'...", indeterminate: true);
+        await _operationGate.WaitAsync();
         try
         {
-            var text = await Task.Run(() => _ocrProvider.RecognizeText(originalBytes, region.Shape, lang));
+            if (_selectedRegion is null || _currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
+                return;
+
+            var page = _package.Manifest.Pages[_currentPageIndex];
+            if (!_originalPages.TryGetValue(page.File, out var originalBytes))
+                return;
+
+            var region = _selectedRegion;
+            var originalCopy = originalBytes.ToArray();
+            var lang = _currentLanguage;
+
+            SetPointerSpinner(PointerSpinnerPhase.RunningOcr);
+            SetBusy(true, $"Running OCR & cleaning '{region.Id}'...", indeterminate: true);
+
+            var text = await Task.Run(() => _ocrProvider.RecognizeText(originalCopy, region.Shape, lang));
             _cleanedRegionIds.Add(region.Id);
-            await Task.Run(() => RebuildPageArtwork(page.Id));
+            await RebuildPageArtworkAsync(page.Id);
 
             if (!string.IsNullOrWhiteSpace(text))
                 SetRegionText(region.Id, text);
@@ -1497,7 +1567,9 @@ public sealed class EditorWindow : Window
         }
         finally
         {
+            SetPointerSpinner(PointerSpinnerPhase.None);
             SetBusy(false);
+            _operationGate.Release();
         }
     }
 
@@ -1508,7 +1580,7 @@ public sealed class EditorWindow : Window
 
         var page = _package.Manifest.Pages[_currentPageIndex];
         _cleanedRegionIds.Add(_selectedRegion.Id);
-        RebuildPageArtwork(page.Id);
+        RebuildPageArtworkSync(page.Id);
         RenderCurrentPage();
         _statusText.Text = $"Cleaned '{_selectedRegion.Id}' (deleting this contour will restore original artwork).";
     }
@@ -1576,6 +1648,9 @@ public sealed class EditorWindow : Window
 
         var targetLang = _currentLanguage;
         var idList = regionIds.ToList();
+
+        await _operationGate.WaitAsync();
+        SetPointerSpinner(PointerSpinnerPhase.Translating);
         SetBusy(true, $"Translating {scopeLabel} ({sourceLang} → {targetLang})...", indeterminate: true);
 
         var progress = new Progress<TranslationProgress>(p =>
@@ -1609,33 +1684,49 @@ public sealed class EditorWindow : Window
         }
         finally
         {
+            SetPointerSpinner(PointerSpinnerPhase.None);
             SetBusy(false);
+            _operationGate.Release();
         }
     }
 
     private async Task AutoDetectCurrentPageAsync()
     {
-        if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
-            return;
-
-        var page = _package.Manifest.Pages[_currentPageIndex];
-        if (!_originalPages.TryGetValue(page.File, out var originalBytes))
-            return;
-
-        var pageLayout = GetOrCreateCurrentPageLayout();
-        if (pageLayout is null)
-            return;
-
-        var lang = _currentLanguage;
-        SetBusy(true, $"Auto-detecting bubbles & running OCR on {page.Id}...", indeterminate: true);
+        await _operationGate.WaitAsync();
         try
         {
+            if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
+                return;
+
+            var targetPackage = _package;
+            var page = _package.Manifest.Pages[_currentPageIndex];
+            if (!_originalPages.TryGetValue(page.File, out var originalBytes))
+                return;
+
+            var originalCopy = originalBytes.ToArray();
+            var lang = _currentLanguage;
+
+            // Phase 1: Yellow spinning ring while detecting contours
+            SetPointerSpinner(PointerSpinnerPhase.TracingContour);
+            SetBusy(true, $"Auto-detecting contours on {page.Id}...", indeterminate: true);
+
             var detector = new HeuristicBubbleDetector();
+            var bubbles = await Task.Run(() => detector.DetectBubbles(originalCopy));
+            if (!ReferenceEquals(_package, targetPackage))
+                return;
+
+            // Phase 2: Blue spinning ring while running OCR on each detected bubble
+            SetPointerSpinner(PointerSpinnerPhase.RunningOcr);
+            SetBusy(true, $"Running OCR on {bubbles.Count} bubble(s)...", indeterminate: true);
+
             var results = await Task.Run(() =>
-            {
-                var bubbles = detector.DetectBubbles(originalBytes);
-                return bubbles.Select(b => (Bubble: b, Text: _ocrProvider.RecognizeText(originalBytes, b.Shape, lang))).ToList();
-            });
+                bubbles.Select(b => (Bubble: b, Text: _ocrProvider.RecognizeText(originalCopy, b.Shape, lang))).ToList());
+            if (!ReferenceEquals(_package, targetPackage))
+                return;
+
+            var pageLayout = GetOrCreateCurrentPageLayout();
+            if (pageLayout is null)
+                return;
 
             var textCount = 0;
             foreach (var (bubble, text) in results)
@@ -1661,7 +1752,7 @@ public sealed class EditorWindow : Window
                 }
             }
 
-            await Task.Run(() => RebuildPageArtwork(page.Id));
+            await RebuildPageArtworkAsync(page.Id);
 
             _selectedRegion = pageLayout.Regions.LastOrDefault();
             LoadSelectedRegionIntoInspector();
@@ -1670,30 +1761,39 @@ public sealed class EditorWindow : Window
         }
         finally
         {
+            SetPointerSpinner(PointerSpinnerPhase.None);
             SetBusy(false);
+            _operationGate.Release();
         }
     }
 
-    private void DeleteSelectedRegion()
+    private async Task DeleteSelectedRegionAsync()
     {
-        var pageLayout = GetOrCreateCurrentPageLayout();
-        if (_selectedRegion is null || pageLayout is null)
-            return;
+        await _operationGate.WaitAsync();
+        try
+        {
+            var pageLayout = GetOrCreateCurrentPageLayout();
+            if (_selectedRegion is null || pageLayout is null)
+                return;
 
-        var id = _selectedRegion.Id;
-        pageLayout.Regions.Remove(_selectedRegion);
-        _cleanedRegionIds.Remove(id);
+            var id = _selectedRegion.Id;
+            pageLayout.Regions.Remove(_selectedRegion);
+            _cleanedRegionIds.Remove(id);
 
-        foreach (var locale in _package.Locales.Values)
-            locale.Entries.RemoveAll(e => string.Equals(e.RegionId, id, StringComparison.OrdinalIgnoreCase));
+            foreach (var locale in _package.Locales.Values)
+                locale.Entries.RemoveAll(e => string.Equals(e.RegionId, id, StringComparison.OrdinalIgnoreCase));
 
-        // Non-destructively restore the original uncleaned artwork underneath the deleted contour!
-        RebuildPageArtwork(pageLayout.PageId);
+            await RebuildPageArtworkAsync(pageLayout.PageId);
 
-        _selectedRegion = null;
-        LoadSelectedRegionIntoInspector();
-        RenderCurrentPage();
-        _statusText.Text = $"Deleted '{id}' and restored original artwork underneath.";
+            _selectedRegion = null;
+            LoadSelectedRegionIntoInspector();
+            RenderCurrentPage();
+            _statusText.Text = $"Deleted '{id}' and restored original artwork underneath.";
+        }
+        finally
+        {
+            _operationGate.Release();
+        }
     }
 
     // --- INSPECTOR & REGION LIST SYNC ---
