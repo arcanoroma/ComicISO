@@ -62,9 +62,16 @@ public static class PdfPageImporter
 
             using var image = surface.Snapshot();
             using var encoded = image.Encode(SKEncodedImageFormat.Webp, clampedQuality);
-            pages.Add(encoded.ToArray());
-            var thumb = progress is not null ? ComicImporter.CreateThumbnailPng(image) : null;
-            progress?.Report(new ImportProgress(i + 1, pageCount, $"Rendering PDF page {i + 1} / {pageCount}...", thumb));
+            var webpBytes = encoded.ToArray();
+            pages.Add(webpBytes);
+
+            if (progress is not null)
+            {
+                var pageNum = pages.Count;
+                var thumb = ComicImporter.CreateThumbnailPng(image);
+                var pageData = new ImportedPageData(pageNum, $"p{pageNum:D3}", $"pages/{pageNum:D3}.webp", width, height, webpBytes, thumb);
+                progress.Report(new ImportProgress(i + 1, pageCount, $"Rendering PDF page {i + 1} / {pageCount}...", thumb, pageData));
+            }
         }
 
         return pages;

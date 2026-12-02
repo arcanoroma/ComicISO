@@ -5,7 +5,21 @@ using SkiaSharp;
 
 namespace ComicISO.Import;
 
-public sealed record ImportProgress(int CurrentPage, int TotalPages, string Message, byte[]? ThumbnailPng = null);
+public sealed record ImportedPageData(
+    int PageNumber,
+    string PageId,
+    string ArchivePath,
+    int Width,
+    int Height,
+    byte[] WebpBytes,
+    byte[] ThumbnailPng);
+
+public sealed record ImportProgress(
+    int CurrentPage,
+    int TotalPages,
+    string Message,
+    byte[]? ThumbnailPng = null,
+    ImportedPageData? Page = null);
 
 public sealed class ImportOptions
 {
@@ -123,10 +137,18 @@ public static class ComicImporter
                 continue;
 
             using var encoded = img.Encode(SKEncodedImageFormat.Webp, Math.Clamp(options.WebpQuality, 1, 100));
+            var webpBytes = encoded.ToArray();
             pageNum++;
-            AddPageToPackage(package, pageNum, img.Width, img.Height, encoded.ToArray());
-            var thumb = progress is not null ? CreateThumbnailPng(img) : null;
-            progress?.Report(new ImportProgress(i + 1, total, $"Imported page {i + 1} / {total}...", thumb));
+            var pageId = $"p{pageNum:D3}";
+            var archivePath = $"pages/{pageNum:D3}.webp";
+            AddPageToPackage(package, pageNum, img.Width, img.Height, webpBytes);
+
+            if (progress is not null)
+            {
+                var thumb = CreateThumbnailPng(img);
+                var pageData = new ImportedPageData(pageNum, pageId, archivePath, img.Width, img.Height, webpBytes, thumb);
+                progress.Report(new ImportProgress(i + 1, total, $"Importing page {i + 1} / {total}...", thumb, pageData));
+            }
         }
 
         if (package.Manifest.Pages.Count > 0)
@@ -191,10 +213,18 @@ public static class ComicImporter
                 continue;
 
             using var encoded = img.Encode(SKEncodedImageFormat.Webp, Math.Clamp(options.WebpQuality, 1, 100));
+            var webpBytes = encoded.ToArray();
             pageNum++;
-            AddPageToPackage(package, pageNum, img.Width, img.Height, encoded.ToArray());
-            var thumb = progress is not null ? CreateThumbnailPng(img) : null;
-            progress?.Report(new ImportProgress(i + 1, rawImages.Count, $"Encoding page {i + 1} / {rawImages.Count}...", thumb));
+            var pageId = $"p{pageNum:D3}";
+            var archivePath = $"pages/{pageNum:D3}.webp";
+            AddPageToPackage(package, pageNum, img.Width, img.Height, webpBytes);
+
+            if (progress is not null)
+            {
+                var thumb = CreateThumbnailPng(img);
+                var pageData = new ImportedPageData(pageNum, pageId, archivePath, img.Width, img.Height, webpBytes, thumb);
+                progress.Report(new ImportProgress(i + 1, rawImages.Count, $"Encoding page {i + 1} / {rawImages.Count}...", thumb, pageData));
+            }
         }
 
         if (package.Manifest.Pages.Count > 0)

@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
@@ -50,7 +51,6 @@ public sealed class EditorWindow : Window
     private readonly TextBlock _activeLangBadge;
     private readonly TextBlock _statusText;
     private readonly ProgressBar _progressBar;
-    private readonly ImportCoverFlowControl _importCoverFlow;
     private readonly Image _canvasImage;
     private readonly Grid _canvasHost;
     private readonly RegionOverlayControl _regionOverlay;
@@ -71,7 +71,7 @@ public sealed class EditorWindow : Window
         public void Dispose() => Thumbnail?.Dispose();
     }
 
-    private readonly List<PageCardItem> _pageCards = [];
+    private readonly ObservableCollection<PageCardItem> _pageCards = [];
 
     // Right Inspector controls
     private readonly TextBox _titleBox;
@@ -642,20 +642,16 @@ public sealed class EditorWindow : Window
             Child = statusDock
         };
 
-        _importCoverFlow = new ImportCoverFlowControl();
-
         // --- ROOT LAYOUT ---
         var root = new DockPanel();
         DockPanel.SetDock(menuDock, Dock.Top);
         DockPanel.SetDock(statusBar, Dock.Bottom);
-        DockPanel.SetDock(_importCoverFlow, Dock.Bottom);
         DockPanel.SetDock(toolStrip, Dock.Left);
         DockPanel.SetDock(leftPane, Dock.Left);
         DockPanel.SetDock(rightPane, Dock.Right);
 
         root.Children.Add(menuDock);
         root.Children.Add(statusBar);
-        root.Children.Add(_importCoverFlow);
         root.Children.Add(toolStrip);
         root.Children.Add(leftPane);
         root.Children.Add(rightPane);
@@ -690,6 +686,7 @@ public sealed class EditorWindow : Window
         Opened += OnWindowOpenedAsync;
         Closing += OnWindowClosing;
 
+        _pagesList.ItemsSource = _pageCards;
         UpdateToolButtonHighlights();
         LoadPackage(_package);
     }
@@ -1008,7 +1005,6 @@ public sealed class EditorWindow : Window
 
     private void RebuildPageCards()
     {
-        _pagesList.ItemsSource = null;
         foreach (var card in _pageCards)
             card.Dispose();
         _pageCards.Clear();
@@ -1027,8 +1023,6 @@ public sealed class EditorWindow : Window
                 Thumbnail = thumb
             });
         }
-
-        _pagesList.ItemsSource = _pageCards.ToList();
     }
 
     private static Bitmap? CreateCardThumbnail(byte[] imageBytes, int maxHeight = 132)
@@ -1919,9 +1913,10 @@ public sealed class EditorWindow : Window
         _regionOverlay.InvalidateVisual();
     }
 
-    private void SetBusy(bool isBusy, string? message = null, double? percent = null, bool indeterminate = false)
+    private void SetBusy(bool isBusy, string? message = null, double? percent = null, bool indeterminate = false, bool blockTools = true)
     {
-        _autoDetectBtn.IsEnabled = !isBusy;
+        if (blockTools || !isBusy)
+            _autoDetectBtn.IsEnabled = !isBusy;
         _progressBar.IsVisible = isBusy;
         _progressBar.IsIndeterminate = isBusy && indeterminate;
         if (percent.HasValue)
@@ -1960,30 +1955,100 @@ public sealed class EditorWindow : Window
 
     private async Task ImportPathsAsync(List<string> paths)
     {
-        SetBusy(true, "Starting import...", indeterminate: true);
-        _importCoverFlow.BeginImport();
+        var title = Directory.Exists(paths[0])
+            ? new DirectoryInfo(paths[0]).Name
+            : Path.GetFileNameWithoutExtension(paths[0]);
+
+        // Initialize an empty live package immediately so pages stream in while user works!
+        var livePkg = new ComicPackage
+        {
+            Manifest = new ComicManifest
+            {
+                Metadata = new ComicMetadata
+                {
+                    Title = string.IsNullOrWhiteSpace(title) ? "Untitled Comic" : title,
+                    DefaultLanguage = "it",
+                    Year = DateTime.UtcNow.Year
+                },
+                Languages = [new LanguageEntry { Code = "it", Name = "Italiano", File = "locales/it.xml" }]
+            },
+            Layout = new ComicLayout()
+        };
+        livePkg.Locales["it"] = new ComicLocale { Language = "it", Metadata = new LocaleMetadata { Title = livePkg.Manifest.Metadata.Title } };
+
+        LoadPackage(livePkg);
+
+        var importedCount = 0;
+        SetBusy(true, "Opening source...", indeterminate: true, blockTools: false);
+
         var progress = new Progress<ImportProgress>(p =>
         {
             Dispatcher.UIThread.Post(() =>
             {
                 if (p.TotalPages > 0)
-                    SetBusy(true, p.Message, percent: (double)p.CurrentPage / p.TotalPages * 100.0, indeterminate: false);
+                    SetBusy(true, p.Message, percent: (double)p.CurrentPage / p.TotalPages * 100.0, indeterminate: false, blockTools: false);
                 else
-                    SetBusy(true, p.Message, indeterminate: true);
+                    SetBusy(true, p.Message, indeterminate: true, blockTools: false);
 
-                if (p.ThumbnailPng is { Length: > 0 })
-                    _importCoverFlow.AddThumbnail(p.CurrentPage, p.ThumbnailPng);
+                if (p.Page is not null && ReferenceEquals(_package, livePkg))
+                {
+                    var pg = p.Page;
+                    importedCount++;
+
+                    _package.Manifest.Pages.Add(new PageEntry
+                    {
+                        Id = pg.PageId,
+                        File = pg.ArchivePath,
+                        Width = pg.Width,
+                        Height = pg.Height
+                    });
+                    _package.Layout.Pages.Add(new PageLayout { PageId = pg.PageId });
+                    _package.Pages[pg.ArchivePath] = pg.WebpBytes;
+                    _originalPages[pg.ArchivePath] = pg.WebpBytes.ToArray();
+
+                    Bitmap? thumb = null;
+                    if (pg.ThumbnailPng.Length > 0)
+                    {
+                        using var ms = new MemoryStream(pg.ThumbnailPng);
+                        thumb = new Bitmap(ms);
+                    }
+
+                    _pageCards.Add(new PageCardItem
+                    {
+                        PageNumber = pg.PageNumber,
+                        PageId = pg.PageId,
+                        Thumbnail = thumb
+                    });
+
+                    // As soon as Page 1 arrives, display it immediately so user can start working right away!
+                    if (importedCount == 1)
+                    {
+                        _package.Manifest.Metadata.CoverPage = pg.PageId;
+                        SyncAllTypePresetStyles();
+                        _suppressUiEvents = true;
+                        try
+                        {
+                            _currentPageIndex = 0;
+                            _pagesList.SelectedIndex = 0;
+                        }
+                        finally
+                        {
+                            _suppressUiEvents = false;
+                        }
+                        LoadSelectedRegionIntoInspector();
+                        RenderCurrentPage();
+                    }
+                }
             });
         });
 
         try
         {
-            var pkg = await Task.Run(() => paths.Count == 1
+            await Task.Run(() => paths.Count == 1
                 ? ComicImporter.ImportFromPath(paths[0], progress: progress)
-                : ComicImporter.ImportFromImageFiles(paths, Path.GetFileNameWithoutExtension(paths[0]), progress: progress));
+                : ComicImporter.ImportFromImageFiles(paths, title, progress: progress));
 
-            LoadPackage(pkg);
-            _statusText.Text = $"Imported {pkg.Manifest.Pages.Count} page(s).";
+            _statusText.Text = $"Import complete — {_package.Manifest.Pages.Count} page(s) ready.";
         }
         catch (Exception ex)
         {
@@ -1991,7 +2056,6 @@ public sealed class EditorWindow : Window
         }
         finally
         {
-            _importCoverFlow.EndImport();
             SetBusy(false);
         }
     }
