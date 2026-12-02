@@ -28,9 +28,9 @@ ComicISO/
 │   ├── ComicISO.Rendering/     # Shared SkiaSharp page & dynamic text renderer (implemented)
 │   ├── ComicISO.Reader.Core/   # Shared Avalonia UI Reader for Desktop, Mobile & Web (implemented)
 │   ├── ComicISO.Reader.Desktop/# Avalonia Desktop Reader host for Win / macOS / Linux (implemented)
-│   ├── ComicISO.Import/        # Importers for CBZ, CBR, PDF, and image folders (planned)
-│   ├── ComicISO.AI/            # Local ONNX pipelines for detection, inpainting, OCR (planned)
-│   └── ComicISO.Editor/        # Avalonia Desktop Editor for Windows, macOS, Linux (planned)
+│   ├── ComicISO.Import/        # Importers for CBZ, CBR, CB7, CBT & images + bubble cleaner (implemented)
+│   ├── ComicISO.Editor/        # Avalonia Desktop Editor for Windows, macOS, Linux (implemented)
+│   └── ComicISO.AI/            # Local ONNX pipelines for detection, inpainting, OCR (planned)
 └── tests/
     └── ComicISO.Tests/         # Unit tests for format & rendering
 ```
@@ -44,11 +44,16 @@ See [docs/FORMAT_SPEC.md](docs/FORMAT_SPEC.md) for the complete `.ciso` v1.0 spe
 ### Prerequisites
 - [.NET 10 SDK](https://dotnet.microsoft.com/download)
 
-### Build, Test & Run the Reader
+### Build, Test & Run
 ```bash
 dotnet build
 dotnet test
+
+# Launch the Desktop Reader (Win / macOS / Linux)
 dotnet run --project src/ComicISO.Reader.Desktop
+
+# Launch the Desktop Editor (Win / macOS / Linux)
+dotnet run --project src/ComicISO.Editor
 ```
 The Reader launches with a built-in 2-page demo comic in **Italiano, English, and Español** so you can try live language switching, font scaling, and region outlines immediately.
 

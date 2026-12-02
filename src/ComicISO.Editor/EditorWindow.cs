@@ -1,0 +1,810 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
+using ComicISO.Format;
+using ComicISO.Format.Models;
+using ComicISO.Import;
+using ComicISO.Rendering;
+using SkiaSharp;
+using ComicRenderOptions = ComicISO.Rendering.RenderOptions;
+using LayoutVerticalAlignment = Avalonia.Layout.VerticalAlignment;
+
+namespace ComicISO.Editor;
+
+public enum EditorTool
+{
+    Select,
+    DrawEllipse,
+    DrawRect
+}
+
+public sealed class EditorWindow : Window
+{
+    private readonly ComicPageRenderer _renderer = new();
+    private readonly IInpaintingProvider _bubbleCleaner = new SmartFillBubbleCleaner();
+
+    private readonly ListBox _pagesList;
+    private readonly ComboBox _languageCombo;
+    private readonly ComboBox _toolCombo;
+    private readonly CheckBox _previewCheck;
+    private readonly TextBox _newLangBox;
+    private readonly TextBlock _statusText;
+    private readonly Image _canvasImage;
+
+    // Inspector controls
+    private readonly TextBox _titleBox;
+    private readonly TextBlock _selectedRegionLabel;
+    private readonly ComboBox _regionTypeCombo;
+    private readonly ComboBox _regionStyleCombo;
+    private readonly NumericUpDown _rotationInput;
+    private readonly CheckBox _autoFitCheck;
+    private readonly TextBox _regionTextBox;
+    private readonly Button _cleanBubbleBtn;
+    private readonly Button _deleteRegionBtn;
+
+    private ComicPackage _package = CreateBlankPackage();
+    private int _currentPageIndex;
+    private string _currentLanguage = "it";
+    private TextRegion? _selectedRegion;
+    private EditorTool _currentTool = EditorTool.DrawEllipse;
+    private bool _suppressUiEvents;
+
+    // Drag-to-draw state (in logical page coordinates)
+    private bool _isDragging;
+    private Point2D _dragStart;
+
+    public EditorWindow(string? initialPath = null)
+    {
+        Title = "ComicISO Editor";
+        Width = 1360;
+        Height = 880;
+        Background = new SolidColorBrush(Color.Parse("#16181D"));
+
+        // --- TOP TOOLBAR ---
+        var importBtn = new Button { Content = "Import CBZ/CBR/Image" };
+        importBtn.Click += async (_, _) => await ImportSourceAsync();
+
+        var openBtn = new Button { Content = "Open .ciso" };
+        openBtn.Click += async (_, _) => await OpenCisoAsync();
+
+        var saveBtn = new Button { Content = "Save .ciso" };
+        saveBtn.Click += async (_, _) => await SaveCisoAsync();
+
+        _toolCombo = new ComboBox
+        {
+            Width = 140,
+            ItemsSource = Enum.GetValues<EditorTool>(),
+            SelectedItem = _currentTool
+        };
+        _toolCombo.SelectionChanged += (_, _) =>
+        {
+            if (_toolCombo.SelectedItem is EditorTool tool)
+                _currentTool = tool;
+        };
+
+        _languageCombo = new ComboBox { Width = 130 };
+        _languageCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            if (_languageCombo.SelectedItem is LanguageEntry lang)
+            {
+                _currentLanguage = lang.Code;
+                LoadSelectedRegionIntoInspector();
+                RenderCurrentPage();
+            }
+        };
+
+        _newLangBox = new TextBox { Width = 64, PlaceholderText = "en" };
+        var addLangBtn = new Button { Content = "+ Lang" };
+        addLangBtn.Click += (_, _) => AddLanguage(_newLangBox.Text);
+
+        _previewCheck = new CheckBox { Content = "Preview", VerticalAlignment = LayoutVerticalAlignment.Center };
+        _previewCheck.IsCheckedChanged += (_, _) => RenderCurrentPage();
+
+        var toolbar = new Border
+        {
+            Background = new SolidColorBrush(Color.Parse("#22252D")),
+            Padding = new Thickness(12, 8),
+            Child = new WrapPanel
+            {
+                Orientation = Orientation.Horizontal,
+                ItemSpacing = 8,
+                LineSpacing = 6,
+                Children =
+                {
+                    importBtn,
+                    openBtn,
+                    saveBtn,
+                    new TextBlock { Text = "Tool:", VerticalAlignment = LayoutVerticalAlignment.Center, Foreground = Brushes.LightGray, Margin = new Thickness(8, 0, 0, 0) },
+                    _toolCombo,
+                    new TextBlock { Text = "Lang:", VerticalAlignment = LayoutVerticalAlignment.Center, Foreground = Brushes.LightGray, Margin = new Thickness(8, 0, 0, 0) },
+                    _languageCombo,
+                    _newLangBox,
+                    addLangBtn,
+                    _previewCheck
+                }
+            }
+        };
+
+        // --- LEFT SIDEBAR (PAGES) ---
+        _pagesList = new ListBox { Background = new SolidColorBrush(Color.Parse("#1C1F26")) };
+        _pagesList.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            if (_pagesList.SelectedIndex >= 0 && _pagesList.SelectedIndex < _package.Manifest.Pages.Count)
+            {
+                _currentPageIndex = _pagesList.SelectedIndex;
+                _selectedRegion = null;
+                LoadSelectedRegionIntoInspector();
+                RenderCurrentPage();
+            }
+        };
+
+        var leftPane = new Border
+        {
+            Width = 170,
+            Background = new SolidColorBrush(Color.Parse("#1C1F26")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    CreateSectionHeader("PAGES"),
+                    _pagesList
+                }
+            }
+        };
+        DockPanel.SetDock(leftPane.Child is DockPanel dpL ? dpL.Children[0] : leftPane, Dock.Top);
+
+        // --- CENTER CANVAS ---
+        _canvasImage = new Image
+        {
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = LayoutVerticalAlignment.Center,
+            Cursor = new Cursor(StandardCursorType.Cross)
+        };
+        _canvasImage.PointerPressed += OnCanvasPointerPressed;
+        _canvasImage.PointerReleased += OnCanvasPointerReleased;
+
+        var centerPane = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = new Border
+            {
+                Padding = new Thickness(20),
+                Child = _canvasImage
+            }
+        };
+
+        // --- RIGHT INSPECTOR ---
+        _titleBox = new TextBox { PlaceholderText = "Comic title" };
+        _titleBox.TextChanged += (_, _) =>
+        {
+            if (!_suppressUiEvents)
+                _package.Manifest.Metadata.Title = _titleBox.Text ?? string.Empty;
+        };
+
+        _selectedRegionLabel = new TextBlock { Text = "No region selected", Foreground = Brushes.LightGray, FontSize = 12 };
+
+        _regionTypeCombo = new ComboBox { ItemsSource = Enum.GetValues<RegionType>(), HorizontalAlignment = HorizontalAlignment.Stretch };
+        _regionTypeCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _selectedRegion is null) return;
+            if (_regionTypeCombo.SelectedItem is RegionType rt)
+            {
+                _selectedRegion.Type = rt;
+                RenderCurrentPage();
+            }
+        };
+
+        _regionStyleCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        _regionStyleCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _selectedRegion is null) return;
+            if (_regionStyleCombo.SelectedItem is string styleId)
+            {
+                _selectedRegion.StyleId = styleId;
+                RenderCurrentPage();
+            }
+        };
+
+        _rotationInput = new NumericUpDown { Minimum = -180, Maximum = 180, Increment = 1, Value = 0 };
+        _rotationInput.ValueChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _selectedRegion is null) return;
+            _selectedRegion.Rotation = (double)(_rotationInput.Value ?? 0);
+            RenderCurrentPage();
+        };
+
+        _autoFitCheck = new CheckBox { Content = "Auto-fit text in bubble", IsChecked = true };
+        _autoFitCheck.IsCheckedChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _selectedRegion is null) return;
+            _selectedRegion.AutoFit = _autoFitCheck.IsChecked == true;
+            RenderCurrentPage();
+        };
+
+        _regionTextBox = new TextBox
+        {
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            Height = 130,
+            PlaceholderText = "Dialogue text (supports <b>bold</b>, <i>italic</i>)..."
+        };
+        _regionTextBox.TextChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _selectedRegion is null) return;
+            SetRegionText(_selectedRegion.Id, _regionTextBox.Text ?? string.Empty);
+            RenderCurrentPage();
+        };
+
+        _cleanBubbleBtn = new Button
+        {
+            Content = "Clean Bubble Artwork",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        _cleanBubbleBtn.Click += (_, _) => CleanSelectedBubble();
+
+        _deleteRegionBtn = new Button
+        {
+            Content = "Delete Region",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        _deleteRegionBtn.Click += (_, _) => DeleteSelectedRegion();
+
+        var inspectorStack = new StackPanel
+        {
+            Spacing = 10,
+            Margin = new Thickness(12),
+            Children =
+            {
+                new TextBlock { Text = "COMIC TITLE", FontSize = 11, Foreground = Brushes.Gray },
+                _titleBox,
+                new Separator(),
+                new TextBlock { Text = "SELECTED REGION", FontSize = 11, Foreground = Brushes.Gray },
+                _selectedRegionLabel,
+                new TextBlock { Text = "Type", FontSize = 12, Foreground = Brushes.LightGray },
+                _regionTypeCombo,
+                new TextBlock { Text = "Style", FontSize = 12, Foreground = Brushes.LightGray },
+                _regionStyleCombo,
+                new TextBlock { Text = "Rotation (°)", FontSize = 12, Foreground = Brushes.LightGray },
+                _rotationInput,
+                _autoFitCheck,
+                new TextBlock { Text = "Localized Text", FontSize = 12, Foreground = Brushes.LightGray },
+                _regionTextBox,
+                _cleanBubbleBtn,
+                _deleteRegionBtn
+            }
+        };
+
+        var rightPane = new Border
+        {
+            Width = 310,
+            Background = new SolidColorBrush(Color.Parse("#1C1F26")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
+            BorderThickness = new Thickness(1, 0, 0, 0),
+            Child = new ScrollViewer { Content = inspectorStack }
+        };
+
+        // --- STATUS BAR ---
+        _statusText = new TextBlock
+        {
+            Text = "Ready — Import a CBZ/CBR/Image or draw a bubble on the canvas.",
+            Foreground = Brushes.LightGray,
+            FontSize = 12
+        };
+        var statusBar = new Border
+        {
+            Background = new SolidColorBrush(Color.Parse("#22252D")),
+            Padding = new Thickness(12, 5),
+            Child = _statusText
+        };
+
+        var root = new DockPanel();
+        DockPanel.SetDock(toolbar, Dock.Top);
+        DockPanel.SetDock(statusBar, Dock.Bottom);
+        DockPanel.SetDock(leftPane, Dock.Left);
+        DockPanel.SetDock(rightPane, Dock.Right);
+
+        root.Children.Add(toolbar);
+        root.Children.Add(statusBar);
+        root.Children.Add(leftPane);
+        root.Children.Add(rightPane);
+        root.Children.Add(centerPane);
+
+        Content = root;
+
+        if (!string.IsNullOrWhiteSpace(initialPath) && File.Exists(initialPath))
+        {
+            if (initialPath.EndsWith(ComicConstants.FileExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                using var r = ComicArchiveReader.Open(initialPath);
+                LoadPackage(r.ToPackage());
+            }
+            else
+            {
+                LoadPackage(ComicImporter.ImportFromPath(initialPath));
+            }
+        }
+        else
+        {
+            LoadPackage(_package);
+        }
+    }
+
+    private void LoadPackage(ComicPackage package)
+    {
+        _package = package;
+        _currentPageIndex = 0;
+        _selectedRegion = null;
+
+        _suppressUiEvents = true;
+        try
+        {
+            _titleBox.Text = _package.Manifest.Metadata.Title;
+            _pagesList.ItemsSource = _package.Manifest.Pages.Select((p, idx) => $"{idx + 1:D3} ({p.Id})").ToList();
+            if (_package.Manifest.Pages.Count > 0)
+                _pagesList.SelectedIndex = 0;
+
+            RefreshLanguageCombo();
+            _regionStyleCombo.ItemsSource = _package.Layout.Styles.Select(s => s.Id).ToList();
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+
+        LoadSelectedRegionIntoInspector();
+        RenderCurrentPage();
+    }
+
+    private void RefreshLanguageCombo()
+    {
+        _languageCombo.ItemsSource = null;
+        _languageCombo.ItemsSource = _package.Manifest.Languages.ToList();
+        _languageCombo.DisplayMemberBinding = new Avalonia.Data.Binding(nameof(LanguageEntry.Name));
+
+        var current = _package.Manifest.Languages.FirstOrDefault(
+                          l => string.Equals(l.Code, _currentLanguage, StringComparison.OrdinalIgnoreCase))
+                      ?? _package.Manifest.Languages.FirstOrDefault();
+
+        _languageCombo.SelectedItem = current;
+        _currentLanguage = current?.Code ?? "it";
+    }
+
+    private void AddLanguage(string? rawCode)
+    {
+        var code = (rawCode ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(code))
+            return;
+
+        if (_package.Manifest.Languages.Any(l => string.Equals(l.Code, code, StringComparison.OrdinalIgnoreCase)))
+        {
+            _statusText.Text = $"Language '{code}' already exists.";
+            return;
+        }
+
+        var name = code switch
+        {
+            "it" => "Italiano",
+            "en" => "English",
+            "es" => "Español",
+            "fr" => "Français",
+            "de" => "Deutsch",
+            "ja" => "日本語",
+            _ => code.ToUpperInvariant()
+        };
+
+        _package.Manifest.Languages.Add(new LanguageEntry
+        {
+            Code = code,
+            Name = name,
+            File = $"locales/{code}.xml"
+        });
+        _package.Locales[code] = new ComicLocale { Language = code };
+
+        _currentLanguage = code;
+        _newLangBox.Text = string.Empty;
+
+        _suppressUiEvents = true;
+        try { RefreshLanguageCombo(); }
+        finally { _suppressUiEvents = false; }
+
+        LoadSelectedRegionIntoInspector();
+        RenderCurrentPage();
+        _statusText.Text = $"Added language '{name}' ({code}).";
+    }
+
+    private void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!TryMapPointerToPage(e.GetPosition(_canvasImage), out var pt))
+            return;
+
+        if (_currentTool == EditorTool.Select)
+        {
+            SelectRegionAt(pt);
+            return;
+        }
+
+        _isDragging = true;
+        _dragStart = pt;
+    }
+
+    private void OnCanvasPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDragging)
+            return;
+
+        _isDragging = false;
+        if (!TryMapPointerToPage(e.GetPosition(_canvasImage), out var end))
+            return;
+
+        var x = Math.Min(_dragStart.X, end.X);
+        var y = Math.Min(_dragStart.Y, end.Y);
+        var w = Math.Abs(end.X - _dragStart.X);
+        var h = Math.Abs(end.Y - _dragStart.Y);
+
+        if (w < 16 || h < 16)
+            return;
+
+        var pageLayout = GetOrCreateCurrentPageLayout();
+        if (pageLayout is null)
+            return;
+
+        var regionId = $"{pageLayout.PageId}-r{pageLayout.Regions.Count + 1:D2}";
+        RegionShape shape = _currentTool == EditorTool.DrawEllipse
+            ? new EllipseShape(x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0)
+            : new RectShape(x, y, w, h);
+
+        var region = new TextRegion
+        {
+            Id = regionId,
+            Type = RegionType.Speech,
+            StyleId = _package.Layout.Styles.FirstOrDefault()?.Id ?? "dialogue",
+            ZIndex = pageLayout.Regions.Count + 1,
+            AutoFit = true,
+            Shape = shape,
+            Padding = new RegionPadding(12, 16, 12, 16)
+        };
+
+        pageLayout.Regions.Add(region);
+        _selectedRegion = region;
+        LoadSelectedRegionIntoInspector();
+        RenderCurrentPage();
+        _regionTextBox.Focus();
+        _statusText.Text = $"Created region '{region.Id}'. Type dialogue on the right or click 'Clean Bubble Artwork'.";
+    }
+
+    private void SelectRegionAt(Point2D pt)
+    {
+        var pageLayout = GetOrCreateCurrentPageLayout();
+        if (pageLayout is null)
+            return;
+
+        _selectedRegion = pageLayout.Regions
+            .OrderByDescending(r => r.ZIndex)
+            .FirstOrDefault(r => ShapeGeometry.GetBounds(r.Shape).Contains((float)pt.X, (float)pt.Y));
+
+        LoadSelectedRegionIntoInspector();
+        RenderCurrentPage();
+    }
+
+    private void CleanSelectedBubble()
+    {
+        if (_selectedRegion is null || _currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
+            return;
+
+        var page = _package.Manifest.Pages[_currentPageIndex];
+        if (!_package.Pages.TryGetValue(page.File, out var bytes))
+            return;
+
+        _package.Pages[page.File] = _bubbleCleaner.CleanRegion(bytes, _selectedRegion.Shape);
+        RenderCurrentPage();
+        _statusText.Text = $"Cleaned original artwork inside '{_selectedRegion.Id}'.";
+    }
+
+    private void DeleteSelectedRegion()
+    {
+        var pageLayout = GetOrCreateCurrentPageLayout();
+        if (_selectedRegion is null || pageLayout is null)
+            return;
+
+        var id = _selectedRegion.Id;
+        pageLayout.Regions.Remove(_selectedRegion);
+        foreach (var locale in _package.Locales.Values)
+            locale.Entries.RemoveAll(e => string.Equals(e.RegionId, id, StringComparison.OrdinalIgnoreCase));
+
+        _selectedRegion = null;
+        LoadSelectedRegionIntoInspector();
+        RenderCurrentPage();
+        _statusText.Text = $"Deleted region '{id}'.";
+    }
+
+    private void LoadSelectedRegionIntoInspector()
+    {
+        _suppressUiEvents = true;
+        try
+        {
+            var hasRegion = _selectedRegion is not null;
+            _regionTypeCombo.IsEnabled = hasRegion;
+            _regionStyleCombo.IsEnabled = hasRegion;
+            _rotationInput.IsEnabled = hasRegion;
+            _autoFitCheck.IsEnabled = hasRegion;
+            _regionTextBox.IsEnabled = hasRegion;
+            _cleanBubbleBtn.IsEnabled = hasRegion;
+            _deleteRegionBtn.IsEnabled = hasRegion;
+
+            if (_selectedRegion is null)
+            {
+                _selectedRegionLabel.Text = "No region selected";
+                _regionTextBox.Text = string.Empty;
+                return;
+            }
+
+            _selectedRegionLabel.Text = $"ID: {_selectedRegion.Id}";
+            _regionTypeCombo.SelectedItem = _selectedRegion.Type;
+            _regionStyleCombo.SelectedItem = _selectedRegion.StyleId;
+            _rotationInput.Value = (decimal)_selectedRegion.Rotation;
+            _autoFitCheck.IsChecked = _selectedRegion.AutoFit;
+            _regionTextBox.Text = GetRegionText(_selectedRegion.Id);
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+    }
+
+    private string GetRegionText(string regionId)
+    {
+        if (!_package.Locales.TryGetValue(_currentLanguage, out var locale))
+            return string.Empty;
+
+        return locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase))?.Content
+               ?? string.Empty;
+    }
+
+    private void SetRegionText(string regionId, string content)
+    {
+        if (!_package.Locales.TryGetValue(_currentLanguage, out var locale))
+        {
+            locale = new ComicLocale { Language = _currentLanguage };
+            _package.Locales[_currentLanguage] = locale;
+        }
+
+        var entry = locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase));
+        if (entry is null)
+        {
+            entry = new LocaleEntry { RegionId = regionId, Content = content };
+            locale.Entries.Add(entry);
+        }
+        else
+        {
+            entry.Content = content;
+        }
+    }
+
+    private PageLayout? GetOrCreateCurrentPageLayout()
+    {
+        if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
+            return null;
+
+        var pageId = _package.Manifest.Pages[_currentPageIndex].Id;
+        var layout = _package.Layout.Pages.FirstOrDefault(p => string.Equals(p.PageId, pageId, StringComparison.OrdinalIgnoreCase));
+        if (layout is null)
+        {
+            layout = new PageLayout { PageId = pageId };
+            _package.Layout.Pages.Add(layout);
+        }
+        return layout;
+    }
+
+    private bool TryMapPointerToPage(Point pointerPos, out Point2D pagePoint)
+    {
+        pagePoint = default;
+        if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
+            return false;
+
+        var bounds = _canvasImage.Bounds;
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            return false;
+
+        var page = _package.Manifest.Pages[_currentPageIndex];
+        var x = Math.Clamp(pointerPos.X / bounds.Width * page.Width, 0, page.Width);
+        var y = Math.Clamp(pointerPos.Y / bounds.Height * page.Height, 0, page.Height);
+        pagePoint = new Point2D(x, y);
+        return true;
+    }
+
+    private void RenderCurrentPage()
+    {
+        if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
+            return;
+
+        var page = _package.Manifest.Pages[_currentPageIndex];
+        if (!_package.Pages.TryGetValue(page.File, out var pageBytes))
+            return;
+
+        using var data = SKData.CreateCopy(pageBytes);
+        using var artwork = SKImage.FromEncodedData(data);
+        if (artwork is null)
+            return;
+
+        var targetW = Math.Min(1100, Math.Max(600, page.Width));
+        var targetH = (int)Math.Round(targetW * ((double)page.Height / page.Width));
+
+        using var bitmap = new SKBitmap(targetW, targetH, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bitmap);
+        using var fontCache = ComicFontCache.FromPackage(_package);
+
+        _package.Locales.TryGetValue(_currentLanguage, out var locale);
+        var pageLayout = GetOrCreateCurrentPageLayout();
+
+        var options = new ComicRenderOptions
+        {
+            ShowRegionOutlines = _previewCheck.IsChecked != true
+        };
+
+        _renderer.RenderPage(canvas, new SKSize(targetW, targetH), artwork, page, pageLayout, _package.Layout, locale, fontCache, options);
+
+        // Highlight currently selected region in amber when not in preview mode
+        if (_selectedRegion is not null && _previewCheck.IsChecked != true)
+        {
+            canvas.Save();
+            canvas.Scale((float)targetW / page.Width, (float)targetH / page.Height);
+            using var path = ShapeGeometry.CreatePath(_selectedRegion.Shape);
+            using var selPaint = new SKPaint
+            {
+                Color = new SKColor(255, 190, 0, 230),
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 4f,
+                IsAntialias = true
+            };
+            canvas.DrawPath(path, selPaint);
+            canvas.Restore();
+        }
+
+        using var img = SKImage.FromBitmap(bitmap);
+        using var png = img.Encode(SKEncodedImageFormat.Png, 100);
+        using var ms = new MemoryStream(png.ToArray());
+
+        var prev = _canvasImage.Source as IDisposable;
+        _canvasImage.Source = new Bitmap(ms);
+        prev?.Dispose();
+    }
+
+    private async Task ImportSourceAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Import CBZ, CBR, CB7 or Comic Images",
+            AllowMultiple = true,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("Comics & Images")
+                {
+                    Patterns = ["*.cbz", "*.cbr", "*.cb7", "*.cbt", "*.zip", "*.png", "*.jpg", "*.jpeg", "*.webp"]
+                },
+                FilePickerFileTypes.All
+            ]
+        });
+
+        if (files.Count == 0)
+            return;
+
+        var paths = files.Select(f => f.TryGetLocalPath()).Where(p => !string.IsNullOrWhiteSpace(p)).Cast<string>().ToList();
+        if (paths.Count == 0)
+            return;
+
+        try
+        {
+            var pkg = paths.Count == 1
+                ? ComicImporter.ImportFromPath(paths[0])
+                : ComicImporter.ImportFromImageFiles(paths, Path.GetFileNameWithoutExtension(paths[0]));
+
+            LoadPackage(pkg);
+            _statusText.Text = $"Imported {pkg.Manifest.Pages.Count} page(s).";
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = $"Import error: {ex.Message}";
+        }
+    }
+
+    private async Task OpenCisoAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Open ComicISO Archive",
+            AllowMultiple = false,
+            FileTypeFilter = [new FilePickerFileType("ComicISO Archive") { Patterns = ["*.ciso"] }]
+        });
+
+        if (files.Count == 0)
+            return;
+
+        var path = files[0].TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        using var reader = ComicArchiveReader.Open(path);
+        LoadPackage(reader.ToPackage());
+        _statusText.Text = $"Opened '{Path.GetFileName(path)}'.";
+    }
+
+    private async Task SaveCisoAsync()
+    {
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save ComicISO Archive",
+            SuggestedFileName = $"{(string.IsNullOrWhiteSpace(_package.Manifest.Metadata.Title) ? "comic" : _package.Manifest.Metadata.Title)}.ciso",
+            DefaultExtension = "ciso",
+            FileTypeChoices = [new FilePickerFileType("ComicISO Archive") { Patterns = ["*.ciso"] }]
+        });
+
+        if (file is null)
+            return;
+
+        await using var stream = await file.OpenWriteAsync();
+        ComicArchiveWriter.Save(_package, stream);
+        _statusText.Text = $"Saved '{file.Name}' successfully.";
+    }
+
+    private static TextBlock CreateSectionHeader(string text) => new()
+    {
+        Text = text,
+        FontSize = 11,
+        FontWeight = FontWeight.SemiBold,
+        Foreground = Brushes.Gray,
+        Margin = new Thickness(12, 10, 12, 6)
+    };
+
+    private static ComicPackage CreateBlankPackage()
+    {
+        using var surface = SKSurface.Create(new SKImageInfo(900, 1260));
+        var c = surface.Canvas;
+        c.Clear(new SKColor(244, 244, 246));
+
+        using var panelPaint = new SKPaint { Color = new SKColor(218, 232, 248), Style = SKPaintStyle.Fill };
+        using var borderPaint = new SKPaint { Color = SKColors.Black, Style = SKPaintStyle.Stroke, StrokeWidth = 5 };
+        c.DrawRect(new SKRect(40, 40, 860, 1220), panelPaint);
+        c.DrawRect(new SKRect(40, 40, 860, 1220), borderPaint);
+
+        using var white = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
+        c.DrawOval(new SKRect(160, 180, 740, 440), white);
+        c.DrawOval(new SKRect(160, 180, 740, 440), borderPaint);
+
+        using var img = surface.Snapshot();
+        var bytes = img.Encode(SKEncodedImageFormat.Webp, 90).ToArray();
+
+        var pkg = new ComicPackage
+        {
+            Manifest = new ComicManifest
+            {
+                Metadata = new ComicMetadata { Title = "New Comic", DefaultLanguage = "it", CoverPage = "p001" },
+                Languages = [new LanguageEntry { Code = "it", Name = "Italiano", File = "locales/it.xml" }],
+                Pages = [new PageEntry { Id = "p001", File = "pages/001.webp", Width = 900, Height = 1260 }]
+            },
+            Layout = new ComicLayout
+            {
+                Styles =
+                [
+                    new TextStyle { Id = "dialogue", FontSize = 32, MinFontSize = 14, MaxFontSize = 42, Color = "#111111", Uppercase = true },
+                    new TextStyle { Id = "caption", FontSize = 26, Color = "#111111", Italic = true },
+                    new TextStyle { Id = "sfx", FontSize = 72, Color = "#FF2200", StrokeColor = "#FFFFFF", StrokeWidth = 6, Bold = true, Uppercase = true }
+                ],
+                Pages = [new PageLayout { PageId = "p001" }]
+            }
+        };
+        pkg.Locales["it"] = new ComicLocale { Language = "it" };
+        pkg.Pages["pages/001.webp"] = bytes;
+        return pkg;
+    }
+}
