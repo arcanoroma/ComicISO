@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -49,7 +50,14 @@ public sealed class EditorWindow : Window
     private readonly Button _saveBtn;
     private readonly Button _autoDetectBtn;
     private readonly Image _canvasImage;
+    private readonly Grid _canvasHost;
     private readonly RegionOverlayControl _regionOverlay;
+    private readonly Slider _zoomSlider;
+    private readonly Button _zoomResetBtn;
+
+    private double _baseCanvasWidth = 800;
+    private double _baseCanvasHeight = 1100;
+    private double _zoomFactor = 1.0;
 
     private sealed record FontChoice(string? FontId, string Label, bool IsBuiltIn);
 
@@ -238,7 +246,7 @@ public sealed class EditorWindow : Window
             VerticalAlignment = LayoutVerticalAlignment.Stretch
         };
 
-        var canvasHost = new Grid
+        _canvasHost = new Grid
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = LayoutVerticalAlignment.Center,
@@ -252,9 +260,10 @@ public sealed class EditorWindow : Window
             Content = new Border
             {
                 Padding = new Thickness(20),
-                Child = canvasHost
+                Child = _canvasHost
             }
         };
+        centerPane.AddHandler(PointerWheelChangedEvent, OnCanvasPointerWheelChanged, RoutingStrategies.Tunnel);
 
         // --- RIGHT INSPECTOR ---
         _titleBox = new TextBox { PlaceholderText = "Comic title" };
@@ -425,10 +434,51 @@ public sealed class EditorWindow : Window
             Child = new ScrollViewer { Content = inspectorStack }
         };
 
-        // --- STATUS BAR ---
+        // --- STATUS BAR (BOTTOM-LEFT ZOOM SLIDER WITH 100% IN CENTER + STATUS + PROGRESS) ---
+        _zoomSlider = new Slider
+        {
+            Minimum = -100,
+            Maximum = 100,
+            Value = 0, // 0 = exact center = 100%
+            Width = 150,
+            VerticalAlignment = LayoutVerticalAlignment.Center
+        };
+        _zoomSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == RangeBase.ValueProperty)
+            {
+                _zoomFactor = Math.Pow(4.0, _zoomSlider.Value / 100.0);
+                ApplyZoom();
+            }
+        };
+
+        _zoomResetBtn = new Button
+        {
+            Content = "100%",
+            Padding = new Thickness(6, 2),
+            FontSize = 11,
+            MinWidth = 48,
+            VerticalAlignment = LayoutVerticalAlignment.Center
+        };
+        _zoomResetBtn.Click += (_, _) => _zoomSlider.Value = 0;
+
+        var zoomPanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Margin = new Thickness(0, 0, 16, 0),
+            VerticalAlignment = LayoutVerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Zoom:", FontSize = 12, Foreground = Brushes.LightGray, VerticalAlignment = LayoutVerticalAlignment.Center },
+                _zoomSlider,
+                _zoomResetBtn
+            }
+        };
+
         _statusText = new TextBlock
         {
-            Text = "Ready — Import a CBZ/CBR/PDF/Image or draw a bubble on the canvas.",
+            Text = "Ready — Import a CBZ/CBR/PDF/Image or click inside a bubble (Ctrl+Wheel to zoom).",
             Foreground = Brushes.LightGray,
             FontSize = 12,
             VerticalAlignment = LayoutVerticalAlignment.Center
@@ -445,7 +495,9 @@ public sealed class EditorWindow : Window
             Margin = new Thickness(12, 0, 0, 0)
         };
         var statusDock = new DockPanel();
+        DockPanel.SetDock(zoomPanel, Dock.Left);
         DockPanel.SetDock(_progressBar, Dock.Right);
+        statusDock.Children.Add(zoomPanel);
         statusDock.Children.Add(_progressBar);
         statusDock.Children.Add(_statusText);
 
@@ -1164,12 +1216,34 @@ public sealed class EditorWindow : Window
         _canvasImage.Source = new Bitmap(ms);
         prev?.Dispose();
 
+        _baseCanvasWidth = Math.Min(900, Math.Max(500, page.Width));
+        _baseCanvasHeight = _baseCanvasWidth * ((double)page.Height / page.Width);
+        ApplyZoom();
+
         // Sync animated marching ants overlay
         _regionOverlay.PageWidth = page.Width;
         _regionOverlay.PageHeight = page.Height;
         _regionOverlay.Regions = pageLayout?.Regions ?? [];
         _regionOverlay.SelectedRegion = _selectedRegion;
         _regionOverlay.ShowOutlines = _previewCheck.IsChecked != true;
+        _regionOverlay.InvalidateVisual();
+    }
+
+    private void OnCanvasPointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (!e.KeyModifiers.HasFlag(KeyModifiers.Control) && !e.KeyModifiers.HasFlag(KeyModifiers.Meta))
+            return;
+
+        var step = e.Delta.Y > 0 ? 10.0 : -10.0;
+        _zoomSlider.Value = Math.Clamp(_zoomSlider.Value + step, _zoomSlider.Minimum, _zoomSlider.Maximum);
+        e.Handled = true;
+    }
+
+    private void ApplyZoom()
+    {
+        _canvasHost.Width = _baseCanvasWidth * _zoomFactor;
+        _canvasHost.Height = _baseCanvasHeight * _zoomFactor;
+        _zoomResetBtn.Content = $"{Math.Round(_zoomFactor * 100)}%";
         _regionOverlay.InvalidateVisual();
     }
 
