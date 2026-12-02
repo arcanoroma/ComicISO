@@ -21,9 +21,11 @@ coverage/
 Thumbs.db
 Desktop.ini
 
-# AI models / large sample comics (keep out of git)
-models/*.onnx
-samples/*.ciso
-samples/*.cbz
-samples/*.cbr
-samples/*.pdf
+# AI models / comic archives (keep out of git)
+*.onnx
+*.ciso
+*.cbz
+*.cbr
+*.cb7
+*.cbt
+*.pdf

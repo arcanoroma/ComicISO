@@ -20,7 +20,8 @@ public static class PdfPageImporter
     public static IReadOnlyList<byte[]> RenderPdfPagesToWebp(
         string pdfPath,
         int targetWidth = 1600,
-        int webpQuality = 90)
+        int webpQuality = 90,
+        IProgress<ImportProgress>? progress = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pdfPath);
         if (!File.Exists(pdfPath))
@@ -36,6 +37,7 @@ public static class PdfPageImporter
 
         using var docReader = DocLib.Instance.GetDocReader(pdfPath, dimensions);
         var pageCount = docReader.GetPageCount();
+        progress?.Report(new ImportProgress(0, pageCount, $"Rendering PDF (0 / {pageCount} pages)..."));
 
         for (var i = 0; i < pageCount; i++)
         {
@@ -55,11 +57,13 @@ public static class PdfPageImporter
             var dstInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Opaque);
             using var surface = SKSurface.Create(dstInfo);
             surface.Canvas.Clear(SKColors.White);
-            surface.Canvas.DrawBitmap(bitmap, 0, 0);
+            using var srcImage = SKImage.FromBitmap(bitmap);
+            surface.Canvas.DrawImage(srcImage, new SKRect(0, 0, width, height), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
 
             using var image = surface.Snapshot();
             using var encoded = image.Encode(SKEncodedImageFormat.Webp, clampedQuality);
             pages.Add(encoded.ToArray());
+            progress?.Report(new ImportProgress(i + 1, pageCount, $"Rendering PDF page {i + 1} / {pageCount}..."));
         }
 
         return pages;

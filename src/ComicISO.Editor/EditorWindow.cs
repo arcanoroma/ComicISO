@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using ComicISO.AI;
 using ComicISO.Format;
 using ComicISO.Format.Models;
@@ -36,6 +37,11 @@ public sealed class EditorWindow : Window
     private readonly CheckBox _previewCheck;
     private readonly TextBox _newLangBox;
     private readonly TextBlock _statusText;
+    private readonly ProgressBar _progressBar;
+    private readonly Button _importBtn;
+    private readonly Button _openBtn;
+    private readonly Button _saveBtn;
+    private readonly Button _autoDetectBtn;
     private readonly Image _canvasImage;
 
     private sealed record FontChoice(string? FontId, string Label, bool IsBuiltIn);
@@ -73,17 +79,17 @@ public sealed class EditorWindow : Window
         Background = new SolidColorBrush(Color.Parse("#16181D"));
 
         // --- TOP TOOLBAR ---
-        var importBtn = new Button { Content = "Import CBZ/CBR/PDF/Image" };
-        importBtn.Click += async (_, _) => await ImportSourceAsync();
+        _importBtn = new Button { Content = "Import CBZ/CBR/PDF/Image" };
+        _importBtn.Click += async (_, _) => await ImportSourceAsync();
 
-        var openBtn = new Button { Content = "Open .ciso" };
-        openBtn.Click += async (_, _) => await OpenCisoAsync();
+        _openBtn = new Button { Content = "Open .ciso" };
+        _openBtn.Click += async (_, _) => await OpenCisoAsync();
 
-        var saveBtn = new Button { Content = "Save .ciso" };
-        saveBtn.Click += async (_, _) => await SaveCisoAsync();
+        _saveBtn = new Button { Content = "Save .ciso" };
+        _saveBtn.Click += async (_, _) => await SaveCisoAsync();
 
-        var autoDetectBtn = new Button { Content = "Auto-Detect & Clean" };
-        autoDetectBtn.Click += (_, _) => AutoDetectCurrentPage();
+        _autoDetectBtn = new Button { Content = "Auto-Detect & Clean" };
+        _autoDetectBtn.Click += async (_, _) => await AutoDetectCurrentPageAsync();
 
         _toolCombo = new ComboBox
         {
@@ -127,10 +133,10 @@ public sealed class EditorWindow : Window
                 LineSpacing = 6,
                 Children =
                 {
-                    importBtn,
-                    openBtn,
-                    saveBtn,
-                    autoDetectBtn,
+                    _importBtn,
+                    _openBtn,
+                    _saveBtn,
+                    _autoDetectBtn,
                     new TextBlock { Text = "Tool:", VerticalAlignment = LayoutVerticalAlignment.Center, Foreground = Brushes.LightGray, Margin = new Thickness(8, 0, 0, 0) },
                     _toolCombo,
                     new TextBlock { Text = "Lang:", VerticalAlignment = LayoutVerticalAlignment.Center, Foreground = Brushes.LightGray, Margin = new Thickness(8, 0, 0, 0) },
@@ -350,15 +356,32 @@ public sealed class EditorWindow : Window
         // --- STATUS BAR ---
         _statusText = new TextBlock
         {
-            Text = "Ready — Import a CBZ/CBR/Image or draw a bubble on the canvas.",
+            Text = "Ready — Import a CBZ/CBR/PDF/Image or draw a bubble on the canvas.",
             Foreground = Brushes.LightGray,
-            FontSize = 12
+            FontSize = 12,
+            VerticalAlignment = LayoutVerticalAlignment.Center
         };
+        _progressBar = new ProgressBar
+        {
+            Minimum = 0,
+            Maximum = 100,
+            Value = 0,
+            Width = 240,
+            Height = 14,
+            IsVisible = false,
+            VerticalAlignment = LayoutVerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0)
+        };
+        var statusDock = new DockPanel();
+        DockPanel.SetDock(_progressBar, Dock.Right);
+        statusDock.Children.Add(_progressBar);
+        statusDock.Children.Add(_statusText);
+
         var statusBar = new Border
         {
             Background = new SolidColorBrush(Color.Parse("#22252D")),
-            Padding = new Thickness(12, 5),
-            Child = _statusText
+            Padding = new Thickness(12, 6),
+            Child = statusDock
         };
 
         var root = new DockPanel();
@@ -565,24 +588,46 @@ public sealed class EditorWindow : Window
         _statusText.Text = $"Cleaned original artwork inside '{_selectedRegion.Id}'.";
     }
 
-    private void AutoDetectCurrentPage()
+    private async Task AutoDetectCurrentPageAsync()
     {
         if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
             return;
 
         var page = _package.Manifest.Pages[_currentPageIndex];
-        var result = _aiPipeline.AnalyzePage(_package, page.Id, new ComicAnalysisOptions
+        SetBusy(true, $"Analyzing & cleaning {page.Id}...", indeterminate: true);
+        try
         {
-            TargetLanguage = _currentLanguage,
-            CleanArtwork = true,
-            RunOcr = true
-        });
+            var result = await Task.Run(() => _aiPipeline.AnalyzePage(_package, page.Id, new ComicAnalysisOptions
+            {
+                TargetLanguage = _currentLanguage,
+                CleanArtwork = true,
+                RunOcr = true
+            }));
 
-        var pageLayout = GetOrCreateCurrentPageLayout();
-        _selectedRegion = pageLayout?.Regions.LastOrDefault();
-        LoadSelectedRegionIntoInspector();
-        RenderCurrentPage();
-        _statusText.Text = $"Auto-detected {result.RegionsDetected} bubble(s) and cleaned {result.RegionsCleaned} on {page.Id}.";
+            var pageLayout = GetOrCreateCurrentPageLayout();
+            _selectedRegion = pageLayout?.Regions.LastOrDefault();
+            LoadSelectedRegionIntoInspector();
+            RenderCurrentPage();
+            _statusText.Text = $"Auto-detected {result.RegionsDetected} bubble(s) and cleaned {result.RegionsCleaned} on {page.Id}.";
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private void SetBusy(bool isBusy, string? message = null, double? percent = null, bool indeterminate = false)
+    {
+        _importBtn.IsEnabled = !isBusy;
+        _openBtn.IsEnabled = !isBusy;
+        _saveBtn.IsEnabled = !isBusy;
+        _autoDetectBtn.IsEnabled = !isBusy;
+        _progressBar.IsVisible = isBusy;
+        _progressBar.IsIndeterminate = isBusy && indeterminate;
+        if (percent.HasValue)
+            _progressBar.Value = Math.Clamp(percent.Value, 0, 100);
+        if (!string.IsNullOrWhiteSpace(message))
+            _statusText.Text = message;
     }
 
     private void DeleteSelectedRegion()
@@ -864,11 +909,28 @@ public sealed class EditorWindow : Window
         if (paths.Count == 0)
             return;
 
+        SetBusy(true, "Starting import...", indeterminate: true);
+        var progress = new Progress<ImportProgress>(p =>
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (p.TotalPages > 0)
+                {
+                    var pct = (double)p.CurrentPage / p.TotalPages * 100.0;
+                    SetBusy(true, p.Message, percent: pct, indeterminate: false);
+                }
+                else
+                {
+                    SetBusy(true, p.Message, indeterminate: true);
+                }
+            });
+        });
+
         try
         {
-            var pkg = paths.Count == 1
-                ? ComicImporter.ImportFromPath(paths[0])
-                : ComicImporter.ImportFromImageFiles(paths, Path.GetFileNameWithoutExtension(paths[0]));
+            var pkg = await Task.Run(() => paths.Count == 1
+                ? ComicImporter.ImportFromPath(paths[0], progress: progress)
+                : ComicImporter.ImportFromImageFiles(paths, Path.GetFileNameWithoutExtension(paths[0]), progress: progress));
 
             LoadPackage(pkg);
             _statusText.Text = $"Imported {pkg.Manifest.Pages.Count} page(s).";
@@ -876,6 +938,10 @@ public sealed class EditorWindow : Window
         catch (Exception ex)
         {
             _statusText.Text = $"Import error: {ex.Message}";
+        }
+        finally
+        {
+            SetBusy(false);
         }
     }
 
@@ -895,9 +961,25 @@ public sealed class EditorWindow : Window
         if (string.IsNullOrWhiteSpace(path))
             return;
 
-        using var reader = ComicArchiveReader.Open(path);
-        LoadPackage(reader.ToPackage());
-        _statusText.Text = $"Opened '{Path.GetFileName(path)}'.";
+        SetBusy(true, $"Opening '{Path.GetFileName(path)}'...", indeterminate: true);
+        try
+        {
+            var pkg = await Task.Run(() =>
+            {
+                using var reader = ComicArchiveReader.Open(path);
+                return reader.ToPackage();
+            });
+            LoadPackage(pkg);
+            _statusText.Text = $"Opened '{Path.GetFileName(path)}' ({pkg.Manifest.Pages.Count} pages).";
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = $"Open error: {ex.Message}";
+        }
+        finally
+        {
+            SetBusy(false);
+        }
     }
 
     private async Task SaveCisoAsync()
@@ -913,9 +995,21 @@ public sealed class EditorWindow : Window
         if (file is null)
             return;
 
-        await using var stream = await file.OpenWriteAsync();
-        ComicArchiveWriter.Save(_package, stream);
-        _statusText.Text = $"Saved '{file.Name}' successfully.";
+        SetBusy(true, $"Saving '{file.Name}'...", indeterminate: true);
+        try
+        {
+            await using var stream = await file.OpenWriteAsync();
+            await Task.Run(() => ComicArchiveWriter.Save(_package, stream));
+            _statusText.Text = $"Saved '{file.Name}' successfully.";
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = $"Save error: {ex.Message}";
+        }
+        finally
+        {
+            SetBusy(false);
+        }
     }
 
     private static TextBlock CreateSectionHeader(string text) => new()

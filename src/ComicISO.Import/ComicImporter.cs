@@ -5,6 +5,8 @@ using SkiaSharp;
 
 namespace ComicISO.Import;
 
+public sealed record ImportProgress(int CurrentPage, int TotalPages, string Message);
+
 public sealed class ImportOptions
 {
     public string DefaultLanguageCode { get; set; } = "it";
@@ -30,7 +32,10 @@ public static class ComicImporter
         ".cbz", ".zip", ".cbr", ".rar", ".cb7", ".7z", ".cbt", ".tar"
     };
 
-    public static ComicPackage ImportFromPath(string path, ImportOptions? options = null)
+    public static ComicPackage ImportFromPath(
+        string path,
+        ImportOptions? options = null,
+        IProgress<ImportProgress>? progress = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         options ??= new ImportOptions();
@@ -43,7 +48,7 @@ public static class ComicImporter
                 .ToList();
 
             var title = new DirectoryInfo(path).Name;
-            return ImportFromImageFiles(imageFiles, title, options);
+            return ImportFromImageFiles(imageFiles, title, options, progress);
         }
 
         if (!File.Exists(path))
@@ -53,13 +58,13 @@ public static class ComicImporter
         var baseTitle = Path.GetFileNameWithoutExtension(path);
 
         if (SupportedArchiveExtensions.Contains(ext))
-            return ImportFromArchive(path, baseTitle, options);
+            return ImportFromArchive(path, baseTitle, options, progress);
 
         if (ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
-            return ImportFromPdf(path, baseTitle, options);
+            return ImportFromPdf(path, baseTitle, options, progress);
 
         if (SupportedImageExtensions.Contains(ext))
-            return ImportFromImageFiles([path], baseTitle, options);
+            return ImportFromImageFiles([path], baseTitle, options, progress);
 
         throw new NotSupportedException($"Unsupported import format '{ext}'. Supported: CBZ, CBR, CB7, CBT, PDF, and image files.");
     }
@@ -67,7 +72,8 @@ public static class ComicImporter
     public static ComicPackage ImportFromImageFiles(
         IEnumerable<string> imagePaths,
         string title,
-        ImportOptions? options = null)
+        ImportOptions? options = null,
+        IProgress<ImportProgress>? progress = null)
     {
         options ??= new ImportOptions();
         var sorted = imagePaths
@@ -75,20 +81,23 @@ public static class ComicImporter
             .OrderBy(Path.GetFileName, NaturalSortComparer.Instance)
             .ToList();
 
+        progress?.Report(new ImportProgress(0, sorted.Count, $"Reading {sorted.Count} image(s)..."));
         var rawPages = new List<byte[]>(sorted.Count);
         foreach (var file in sorted)
             rawPages.Add(File.ReadAllBytes(file));
 
-        return BuildPackageFromRawPages(rawPages, title, options);
+        return BuildPackageFromRawPages(rawPages, title, options, progress);
     }
 
     public static ComicPackage ImportFromArchive(
         string archivePath,
         string title,
-        ImportOptions? options = null)
+        ImportOptions? options = null,
+        IProgress<ImportProgress>? progress = null)
     {
         options ??= new ImportOptions();
 
+        progress?.Report(new ImportProgress(0, 0, "Opening archive..."));
         using var archive = ArchiveFactory.OpenArchive(archivePath);
         var imageEntries = archive.Entries
             .Where(e => !e.IsDirectory && !string.IsNullOrWhiteSpace(e.Key) &&
@@ -97,28 +106,46 @@ public static class ComicImporter
             .OrderBy(e => e.Key, NaturalSortComparer.Instance)
             .ToList();
 
-        var rawPages = new List<byte[]>(imageEntries.Count);
-        foreach (var entry in imageEntries)
+        var total = imageEntries.Count;
+        var package = CreatePackageShell(title, options);
+        var pageNum = 0;
+
+        for (var i = 0; i < total; i++)
         {
-            using var stream = entry.OpenEntryStream();
+            progress?.Report(new ImportProgress(i, total, $"Importing page {i + 1} / {total}..."));
+            using var stream = imageEntries[i].OpenEntryStream();
             using var ms = new MemoryStream();
             stream.CopyTo(ms);
-            rawPages.Add(ms.ToArray());
+
+            using var data = SKData.CreateCopy(ms.ToArray());
+            using var img = SKImage.FromEncodedData(data);
+            if (img is null)
+                continue;
+
+            using var encoded = img.Encode(SKEncodedImageFormat.Webp, Math.Clamp(options.WebpQuality, 1, 100));
+            pageNum++;
+            AddPageToPackage(package, pageNum, img.Width, img.Height, encoded.ToArray());
+            progress?.Report(new ImportProgress(i + 1, total, $"Imported page {i + 1} / {total}..."));
         }
 
-        return BuildPackageFromRawPages(rawPages, title, options);
+        if (package.Manifest.Pages.Count > 0)
+            package.Manifest.Metadata.CoverPage = package.Manifest.Pages[0].Id;
+
+        return package;
     }
 
     public static ComicPackage ImportFromPdf(
         string pdfPath,
         string title,
-        ImportOptions? options = null)
+        ImportOptions? options = null,
+        IProgress<ImportProgress>? progress = null)
     {
         options ??= new ImportOptions();
         var webpPages = PdfPageImporter.RenderPdfPagesToWebp(
             pdfPath,
             options.PdfTargetWidth,
-            options.WebpQuality);
+            options.WebpQuality,
+            progress);
 
         var package = CreatePackageShell(title, options);
         var pageNum = 0;
@@ -143,7 +170,8 @@ public static class ComicImporter
     private static ComicPackage BuildPackageFromRawPages(
         IReadOnlyList<byte[]> rawImages,
         string title,
-        ImportOptions options)
+        ImportOptions options,
+        IProgress<ImportProgress>? progress = null)
     {
         var package = CreatePackageShell(title, options);
         var pageNum = 0;
@@ -158,6 +186,7 @@ public static class ComicImporter
             using var encoded = img.Encode(SKEncodedImageFormat.Webp, Math.Clamp(options.WebpQuality, 1, 100));
             pageNum++;
             AddPageToPackage(package, pageNum, img.Width, img.Height, encoded.ToArray());
+            progress?.Report(new ImportProgress(i + 1, rawImages.Count, $"Encoding page {i + 1} / {rawImages.Count}..."));
         }
 
         if (package.Manifest.Pages.Count > 0)
