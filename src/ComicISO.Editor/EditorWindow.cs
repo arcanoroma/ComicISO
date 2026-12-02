@@ -86,6 +86,7 @@ public sealed class EditorWindow : Window
     private readonly TextBox _rotationBox;
     private readonly CheckBox _autoFitCheck;
     private readonly TextBox _regionTextBox;
+    private readonly Button _translateBubbleBtn;
     private readonly Button _ocrAndCleanBtn;
     private readonly Button _cleanBubbleBtn;
     private readonly Button _deleteRegionBtn;
@@ -95,6 +96,7 @@ public sealed class EditorWindow : Window
     private Dictionary<string, byte[]> _originalPages = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _cleanedRegionIds = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<RegionType, string> _typeFontPresets = EditorSessionManager.CreateDefaultTypeFontPresets();
+    private TranslationSettings _translationSettings = ComicTranslator.LoadSettings();
 
     private int _currentPageIndex;
     private string _currentLanguage = "it";
@@ -528,6 +530,9 @@ public sealed class EditorWindow : Window
             RenderCurrentPage();
         };
 
+        _translateBubbleBtn = new Button { Content = "Translate Selected Bubble", HorizontalAlignment = HorizontalAlignment.Stretch };
+        _translateBubbleBtn.Click += async (_, _) => await TranslateSelectedBubbleAsync();
+
         _ocrAndCleanBtn = new Button { Content = "OCR + Clean Bubble", HorizontalAlignment = HorizontalAlignment.Stretch };
         _ocrAndCleanBtn.Click += async (_, _) => await OcrAndCleanSelectedBubbleAsync();
 
@@ -566,6 +571,7 @@ public sealed class EditorWindow : Window
                 _autoFitCheck,
                 new TextBlock { Text = "Localized Text", FontSize = 12, Foreground = Brushes.LightGray },
                 _regionTextBox,
+                _translateBubbleBtn,
                 _ocrAndCleanBtn,
                 _cleanBubbleBtn,
                 _deleteRegionBtn
@@ -920,6 +926,24 @@ public sealed class EditorWindow : Window
             quickMenu.Items.Add(qItem);
         }
         _languageMenu.Items.Add(quickMenu);
+
+        _languageMenu.Items.Add(new Separator());
+
+        var translatePageItem = new MenuItem { Header = $"Translate Current Page → '{_currentLanguage}'" };
+        translatePageItem.Click += async (_, _) => await TranslateCurrentPageAsync();
+        _languageMenu.Items.Add(translatePageItem);
+
+        var translateComicItem = new MenuItem { Header = $"Translate Entire Comic → '{_currentLanguage}'" };
+        translateComicItem.Click += async (_, _) => await TranslateEntireComicAsync();
+        _languageMenu.Items.Add(translateComicItem);
+
+        var translationSettingsItem = new MenuItem { Header = "Translation Settings..." };
+        translationSettingsItem.Click += async (_, _) =>
+        {
+            if (await EditorDialogs.ShowTranslationSettingsDialogAsync(this, _translationSettings))
+                _statusText.Text = $"Translation provider set to {_translationSettings.Provider} (source: '{_translationSettings.SourceLanguage}').";
+        };
+        _languageMenu.Items.Add(translationSettingsItem);
 
         _languageMenu.Items.Add(new Separator());
 
@@ -1489,6 +1513,106 @@ public sealed class EditorWindow : Window
         _statusText.Text = $"Cleaned '{_selectedRegion.Id}' (deleting this contour will restore original artwork).";
     }
 
+    // --- TRANSLATION (SINGLE BUBBLE / PAGE / ENTIRE COMIC, ALWAYS EDITABLE) ---
+
+    private string? ResolveTranslationSourceLanguage()
+    {
+        var preferred = _translationSettings.SourceLanguage;
+        if (!string.Equals(preferred, _currentLanguage, StringComparison.OrdinalIgnoreCase) &&
+            _package.Locales.TryGetValue(preferred, out var prefLoc) &&
+            prefLoc.Entries.Any(e => !string.IsNullOrWhiteSpace(e.Content)))
+        {
+            return preferred;
+        }
+
+        // Fall back to any other language in the comic that actually has text
+        var other = _package.Locales.FirstOrDefault(kv =>
+            !string.Equals(kv.Key, _currentLanguage, StringComparison.OrdinalIgnoreCase) &&
+            kv.Value.Entries.Any(e => !string.IsNullOrWhiteSpace(e.Content)));
+
+        return other.Value is not null ? other.Key : null;
+    }
+
+    private async Task TranslateSelectedBubbleAsync()
+    {
+        if (_selectedRegion is null)
+            return;
+
+        await RunTranslationAsync([_selectedRegion.Id], $"bubble '{_selectedRegion.Id}'");
+    }
+
+    private async Task TranslateCurrentPageAsync()
+    {
+        var pageLayout = GetOrCreateCurrentPageLayout();
+        if (pageLayout is null || pageLayout.Regions.Count == 0)
+        {
+            _statusText.Text = "No bubbles on this page to translate.";
+            return;
+        }
+
+        await RunTranslationAsync(pageLayout.Regions.Select(r => r.Id), $"page {pageLayout.PageId}");
+    }
+
+    private async Task TranslateEntireComicAsync()
+    {
+        var allRegionIds = _package.Layout.Pages.SelectMany(p => p.Regions).Select(r => r.Id).ToList();
+        if (allRegionIds.Count == 0)
+        {
+            _statusText.Text = "No bubbles found in the comic to translate.";
+            return;
+        }
+
+        await RunTranslationAsync(allRegionIds, "entire comic");
+    }
+
+    private async Task RunTranslationAsync(IEnumerable<string> regionIds, string scopeLabel)
+    {
+        var sourceLang = ResolveTranslationSourceLanguage();
+        if (sourceLang is null)
+        {
+            _statusText.Text = $"To translate into '{_currentLanguage}', add/switch to a target language in the Language menu (source texts exist only in '{_currentLanguage}').";
+            return;
+        }
+
+        var targetLang = _currentLanguage;
+        var idList = regionIds.ToList();
+        SetBusy(true, $"Translating {scopeLabel} ({sourceLang} → {targetLang})...", indeterminate: true);
+
+        var progress = new Progress<TranslationProgress>(p =>
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (p.Total > 0)
+                    SetBusy(true, p.Message, percent: (double)p.Completed / p.Total * 100.0, indeterminate: false);
+            });
+        });
+
+        try
+        {
+            var provider = ComicTranslator.CreateProvider(_translationSettings);
+            var count = await ComicTranslator.TranslateRegionsAsync(
+                _package,
+                idList,
+                sourceLang,
+                targetLang,
+                provider,
+                overwriteExisting: true,
+                progress: progress);
+
+            LoadSelectedRegionIntoInspector();
+            RenderCurrentPage();
+            _statusText.Text = $"Translated {count} bubble(s) ({sourceLang} → {targetLang}) — you can edit any text in the Inspector!";
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = $"Translation error: {ex.Message}";
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
     private async Task AutoDetectCurrentPageAsync()
     {
         if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
@@ -1592,6 +1716,7 @@ public sealed class EditorWindow : Window
             _rotationBox.IsEnabled = hasRegion;
             _autoFitCheck.IsEnabled = hasRegion;
             _regionTextBox.IsEnabled = hasRegion;
+            _translateBubbleBtn.IsEnabled = hasRegion;
             _ocrAndCleanBtn.IsEnabled = hasRegion;
             _cleanBubbleBtn.IsEnabled = hasRegion;
             _deleteRegionBtn.IsEnabled = hasRegion;

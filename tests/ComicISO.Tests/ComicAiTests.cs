@@ -99,6 +99,35 @@ public class ComicAiTests
         Assert.IsType<RectShape>(clicked.Shape);
     }
 
+    [Fact]
+    public async Task ComicTranslator_TranslatesRegionsToTargetLocalePreservingSource()
+    {
+        var package = new ComicPackage();
+        package.Locales["it"] = new ComicLocale
+        {
+            Language = "it",
+            Entries = [new LocaleEntry { RegionId = "p001-r01", Content = "Attento <b>amico</b>!" }]
+        };
+
+        var fakeProvider = new FakeTranslator();
+        var count = await ComicTranslator.TranslateRegionsAsync(
+            package,
+            ["p001-r01"],
+            "it",
+            "en",
+            fakeProvider);
+
+        Assert.Equal(1, count);
+        Assert.Equal("Attento <b>amico</b>!", package.Locales["it"].Entries[0].Content);
+        Assert.Equal("[en] Attento <b>amico</b>!", package.Locales["en"].Entries[0].Content);
+    }
+
+    private sealed class FakeTranslator : ITranslationProvider
+    {
+        public Task<string> TranslateAsync(string text, string sourceLang, string targetLang, CancellationToken cancellationToken = default) =>
+            Task.FromResult($"[{targetLang}] {text}");
+    }
+
     private static byte[] DrawPageWithSpeechBubble()
     {
         using var surface = SKSurface.Create(new SKImageInfo(800, 1200));

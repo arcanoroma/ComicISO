@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using ComicISO.AI;
 using ComicISO.Format;
 using ComicISO.Format.Models;
 
@@ -182,6 +183,76 @@ public static class EditorDialogs
         };
 
         dlg.Content = BuildDialogLayout(stack, cancelBtn, saveBtn);
+        await dlg.ShowDialog(owner);
+        return saved;
+    }
+
+    public static async Task<bool> ShowTranslationSettingsDialogAsync(
+        Window owner,
+        TranslationSettings settings)
+    {
+        var saved = false;
+        var dlg = CreateBaseDialog("Impostazioni Traduzione", 490, 440);
+
+        var providerCombo = new ComboBox
+        {
+            ItemsSource = Enum.GetValues<TranslationProviderKind>(),
+            SelectedItem = settings.Provider,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var sourceLangBox = new TextBox { Text = settings.SourceLanguage, PlaceholderText = "es. it, en, fr, ja" };
+        var endpointBox = new TextBox { Text = settings.EndpointUrl, PlaceholderText = "http://localhost:11434/v1/chat/completions" };
+        var modelBox = new TextBox { Text = settings.ModelName, PlaceholderText = "llama3.2 / gpt-4o-mini / gemini-2.5-flash" };
+        var apiKeyBox = new TextBox { Text = settings.ApiKey, PasswordChar = '•', PlaceholderText = "Opzionale (richiesta per DeepL / OpenAI / Gemini)" };
+        var deepLFreeCheck = new CheckBox { Content = "Usa DeepL Free API (api-free.deepl.com)", IsChecked = settings.UseDeepLFreeApi };
+
+        var hintText = new TextBlock
+        {
+            Text = "• FreeMyMemory: pronto subito senza API key.\n• OpenAiCompatible: perfetto per Ollama locale o OpenAI/Gemini (dialoghi naturali).\n• DeepL: altissima qualità su lingue europee.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Brushes.Gray,
+            FontSize = 11
+        };
+
+        var stack = new StackPanel
+        {
+            Spacing = 7,
+            Children =
+            {
+                new TextBlock { Text = "Provider di traduzione:", Foreground = Brushes.LightGray, FontSize = 12 },
+                providerCombo,
+                new TextBlock { Text = "Lingua sorgente predefinita (BCP-47):", Foreground = Brushes.LightGray, FontSize = 12 },
+                sourceLangBox,
+                new TextBlock { Text = "Endpoint URL (per OpenAI / Ollama / Gemini):", Foreground = Brushes.LightGray, FontSize = 12 },
+                endpointBox,
+                new TextBlock { Text = "Modello LLM (per OpenAI / Ollama / Gemini):", Foreground = Brushes.LightGray, FontSize = 12 },
+                modelBox,
+                new TextBlock { Text = "API Key (DeepL / OpenAI / Gemini):", Foreground = Brushes.LightGray, FontSize = 12 },
+                apiKeyBox,
+                deepLFreeCheck,
+                hintText
+            }
+        };
+
+        var cancelBtn = new Button { Content = "Annulla" };
+        cancelBtn.Click += (_, _) => dlg.Close();
+
+        var saveBtn = new Button { Content = "Salva", Background = new SolidColorBrush(Color.Parse("#2D6CDF")), Foreground = Brushes.White };
+        saveBtn.Click += (_, _) =>
+        {
+            if (providerCombo.SelectedItem is TranslationProviderKind kind)
+                settings.Provider = kind;
+            settings.SourceLanguage = string.IsNullOrWhiteSpace(sourceLangBox.Text) ? "it" : sourceLangBox.Text.Trim().ToLowerInvariant();
+            settings.EndpointUrl = endpointBox.Text?.Trim() ?? string.Empty;
+            settings.ModelName = modelBox.Text?.Trim() ?? string.Empty;
+            settings.ApiKey = apiKeyBox.Text?.Trim() ?? string.Empty;
+            settings.UseDeepLFreeApi = deepLFreeCheck.IsChecked == true;
+            ComicTranslator.SaveSettings(settings);
+            saved = true;
+            dlg.Close();
+        };
+
+        dlg.Content = BuildDialogLayout(new ScrollViewer { Content = stack }, cancelBtn, saveBtn);
         await dlg.ShowDialog(owner);
         return saved;
     }

@@ -72,6 +72,40 @@ public class ComicImportTests
             $"Expected cleaned center pixel to be white, got {centerPixel}");
     }
 
+    [Fact]
+    public void SmartFillBubbleCleaner_ProtectsBlackBubbleBorderEvenWhenSelectionOverlapsOutline()
+    {
+        using var surface = SKSurface.Create(new SKImageInfo(400, 400));
+        var c = surface.Canvas;
+        c.Clear(SKColors.Gray);
+
+        using var white = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill };
+        using var border = new SKPaint { Color = SKColors.Black, Style = SKPaintStyle.Stroke, StrokeWidth = 6 };
+        using var blackText = new SKPaint { Color = SKColors.Black, Style = SKPaintStyle.Fill };
+
+        // Bubble with black border at x=80..320, y=80..320
+        c.DrawRect(new SKRect(80, 80, 320, 320), white);
+        c.DrawRect(new SKRect(80, 80, 320, 320), border);
+        // Interior text at center
+        c.DrawRect(new SKRect(160, 175, 240, 225), blackText);
+
+        using var img = surface.Snapshot();
+        var originalBytes = img.Encode(SKEncodedImageFormat.Png, 100).ToArray();
+
+        // Intentionally pass a sloppy selection overlapping the black border!
+        var cleaner = new SmartFillBubbleCleaner();
+        var cleanedBytes = cleaner.CleanRegion(originalBytes, new RectShape(78, 78, 244, 244));
+
+        using var cleanedBmp = SKBitmap.Decode(cleanedBytes);
+        var centerPixel = cleanedBmp.GetPixel(200, 200);
+        var borderPixel = cleanedBmp.GetPixel(80, 200);
+
+        Assert.True(centerPixel.Red > 235 && centerPixel.Green > 235 && centerPixel.Blue > 235,
+            $"Interior text should be erased, got {centerPixel}");
+        Assert.True(borderPixel.Red < 40 && borderPixel.Green < 40 && borderPixel.Blue < 40,
+            $"Black bubble border must be protected, got {borderPixel}");
+    }
+
     private static void AddSolidPng(ZipArchive zip, string name, int w, int h, SKColor color)
     {
         using var surface = SKSurface.Create(new SKImageInfo(w, h));

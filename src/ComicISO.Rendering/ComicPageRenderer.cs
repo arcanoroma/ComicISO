@@ -180,12 +180,21 @@ public sealed class ComicPageRenderer
             var fontId = localeEntry.FontId ?? baseStyle.FontId;
             var hasExplicitSize = localeEntry.FontSize is > 0;
             var baseFontSize = (float)((hasExplicitSize ? localeEntry.FontSize!.Value : baseStyle.FontSize) * options.FontScale);
+            var padTop = (float)(region.Padding?.Top ?? 0);
+            var padBottom = (float)(region.Padding?.Bottom ?? 0);
+            var availH = MathF.Max(16f, bounds.Height - padTop - padBottom);
+
             var minFontSize = hasExplicitSize
                 ? MathF.Min(baseFontSize, 8f)
-                : (float)((baseStyle.MinFontSize ?? Math.Max(8, baseStyle.FontSize * 0.40)) * options.FontScale);
+                : (float)((baseStyle.MinFontSize ?? 10.0) * options.FontScale);
+
+            // When AutoFit is ON and no explicit size was typed, allow growing freely up to fill the bubble legibly!
             var maxFontSize = hasExplicitSize
                 ? baseFontSize
-                : (float)((baseStyle.MaxFontSize ?? Math.Max(baseStyle.FontSize * 1.5, bounds.Height * 0.28)) * options.FontScale);
+                : (float)Math.Clamp(
+                    Math.Max(baseStyle.MaxFontSize ?? 0, Math.Min(availH * 0.72, Math.Max(baseStyle.FontSize * 3.0, 180.0))),
+                    minFontSize,
+                    220.0) * (float)options.FontScale;
 
             var spans = RichTextParser.Parse(localeEntry.Content, baseStyle.Bold, baseStyle.Italic);
             if (baseStyle.Uppercase)
@@ -194,7 +203,7 @@ public sealed class ComicPageRenderer
             }
 
             var chosenSize = region.AutoFit
-                ? FindBestFontSize(region, baseStyle, spans, fontId, baseFontSize, minFontSize, maxFontSize, fontCache, options)
+                ? FindBestFontSize(region, baseStyle, spans, fontId, minFontSize, maxFontSize, fontCache, options)
                 : baseFontSize;
 
             var lines = LayoutLines(region, baseStyle, spans, fontId, chosenSize, fontCache, options);
@@ -214,12 +223,15 @@ public sealed class ComicPageRenderer
     private sealed record WordToken(string Text, bool Bold, bool Italic, string? ColorHex, bool IsLineBreak);
     private sealed record LaidOutLine(List<WordToken> Tokens, float Width, float LeftLimit, float RightLimit);
 
+    /// <summary>
+    /// True grow-and-shrink AutoFit using binary search: finds the LARGEST font size
+    /// in [minSize, maxSize] that fits cleanly inside the region's actual geometry (polygon/ellipse/rect).
+    /// </summary>
     private static float FindBestFontSize(
         TextRegion region,
         TextStyle style,
         IReadOnlyList<TextSpan> spans,
         string? fontId,
-        float preferredSize,
         float minSize,
         float maxSize,
         ComicFontCache fontCache,
@@ -230,22 +242,53 @@ public sealed class ComicPageRenderer
         var padBottom = (float)(region.Padding?.Bottom ?? 0);
         var availHeight = MathF.Max(1f, bounds.Height - padTop - padBottom);
 
-        // Start at preferred size (clamped to [min, max]) and shrink until text fits cleanly
-        var size = Math.Clamp(preferredSize, minSize, maxSize);
-        while (size > minSize)
+        if (maxSize <= minSize)
+            return minSize;
+
+        bool Fits(float candidateSize)
         {
-            var lines = LayoutLines(region, style, spans, fontId, size, fontCache, options);
-            var lineAdvance = size * (float)style.LineHeight;
+            var lines = LayoutLines(region, style, spans, fontId, candidateSize, fontCache, options);
+            var lineAdvance = candidateSize * (float)style.LineHeight;
             var totalHeight = lines.Count * lineAdvance;
-            var allLinesFitWidth = lines.All(l => l.Width <= MathF.Max(1f, l.RightLimit - l.LeftLimit) + 1f);
+            if (totalHeight > availHeight)
+                return false;
 
-            if (totalHeight <= availHeight && allLinesFitWidth)
-                return size;
+            // Check each line against its actual vertical position after vertical alignment
+            var startY = style.VerticalAlign switch
+            {
+                VerticalAlignment.Top => bounds.Top + padTop,
+                VerticalAlignment.Bottom => bounds.Bottom - padBottom - totalHeight,
+                _ => bounds.Top + padTop + MathF.Max(0f, (availHeight - totalHeight) / 2f)
+            };
 
-            size = MathF.Max(minSize, size - MathF.Max(1f, size * 0.08f));
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var lineMidY = Math.Clamp(startY + (i + 0.5f) * lineAdvance, bounds.Top, bounds.Bottom);
+                var (left, right) = ShapeGeometry.GetHorizontalSpanAtY(region.Shape, lineMidY, region.Padding);
+                var spanW = MathF.Max(1f, right - left);
+                if (lines[i].Width > spanW + 1f)
+                    return false;
+            }
+
+            return true;
         }
 
-        return minSize;
+        if (!Fits(minSize))
+            return minSize;
+
+        var lo = minSize;
+        var hi = maxSize;
+        for (var iter = 0; iter < 11; iter++)
+        {
+            var mid = (lo + hi) * 0.5f;
+            if (Fits(mid))
+                lo = mid;
+            else
+                hi = mid;
+        }
+
+        // Leave a tiny 4% breathing room so lettering never crowds the bubble outline
+        return MathF.Max(minSize, lo * 0.96f);
     }
 
     private static List<LaidOutLine> LayoutLines(

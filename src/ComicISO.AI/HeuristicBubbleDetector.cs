@@ -218,6 +218,10 @@ public sealed class HeuristicBubbleDetector : IBubbleDetector
                 if (_requireTextInside && (darkInkCount < 6 || edgeTransitions < 10 || inkRatio < 0.004f || inkRatio > 0.65f))
                     continue;
 
+                // Erode inward by 2px so contours stay safely inside the white interior, protecting black borders
+                var safeMask = ErodeMask(filledMask, boxW, boxH, radius: 2);
+                var contourMask = CountTrue(safeMask) >= 36 ? safeMask : filledMask;
+
                 // Classify shape: crisp rectangle vs polygon contour (ellipses, clouds, organic bubbles)
                 var isRectangular = fillRatio >= 0.87f;
                 RegionShape shape;
@@ -225,8 +229,8 @@ public sealed class HeuristicBubbleDetector : IBubbleDetector
 
                 if (isRectangular)
                 {
-                    var padX = Math.Min(4.0, boxW * invScaleX * 0.03);
-                    var padY = Math.Min(4.0, boxH * invScaleY * 0.03);
+                    var padX = Math.Min(6.0, boxW * invScaleX * 0.04);
+                    var padY = Math.Min(6.0, boxH * invScaleY * 0.04);
                     shape = new RectShape(
                         minX * invScaleX + padX,
                         minY * invScaleY + padY,
@@ -236,10 +240,10 @@ public sealed class HeuristicBubbleDetector : IBubbleDetector
                 }
                 else
                 {
-                    var contour = ExtractSimplifiedContour(filledMask, boxW, boxH, minX, minY, invScaleX, invScaleY);
+                    var contour = ExtractSimplifiedContour(contourMask, boxW, boxH, minX, minY, invScaleX, invScaleY);
                     shape = contour.Count >= 4
                         ? new PolygonShape(contour)
-                        : new RectShape(minX * invScaleX, minY * invScaleY, boxW * invScaleX, boxH * invScaleY);
+                        : new RectShape(minX * invScaleX + 4, minY * invScaleY + 4, Math.Max(10, boxW * invScaleX - 8), Math.Max(10, boxH * invScaleY - 8));
                     suggestedType = RegionType.Speech;
                 }
 
@@ -316,6 +320,43 @@ public sealed class HeuristicBubbleDetector : IBubbleDetector
             filled[i] = !outside[i];
 
         return filled;
+    }
+
+    private static bool[] ErodeMask(bool[] mask, int w, int h, int radius)
+    {
+        var result = new bool[w * h];
+        for (var y = radius; y < h - radius; y++)
+        {
+            for (var x = radius; x < w - radius; x++)
+            {
+                if (!mask[y * w + x])
+                    continue;
+
+                var keep = true;
+                for (var dy = -radius; dy <= radius && keep; dy++)
+                {
+                    var row = (y + dy) * w;
+                    for (var dx = -radius; dx <= radius; dx++)
+                    {
+                        if (!mask[row + x + dx])
+                        {
+                            keep = false;
+                            break;
+                        }
+                    }
+                }
+                result[y * w + x] = keep;
+            }
+        }
+        return result;
+    }
+
+    private static int CountTrue(bool[] mask)
+    {
+        var count = 0;
+        for (var i = 0; i < mask.Length; i++)
+            if (mask[i]) count++;
+        return count;
     }
 
     /// <summary>

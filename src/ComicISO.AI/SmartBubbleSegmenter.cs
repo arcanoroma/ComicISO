@@ -125,10 +125,13 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
         }
 
         var filledMask = FillHoles(localMask, boxW, boxH);
-        var filledCount = 0;
-        for (var i = 0; i < filledMask.Length; i++)
-            if (filledMask[i]) filledCount++;
 
+        // Erode mask inward by 2px so the traced contour stays safely inside the white interior
+        // and NEVER encroaches on the artist's precious black bubble outline.
+        var safeMask = ErodeMask(filledMask, boxW, boxH, radius: 2);
+        var activeMask = CountTrue(safeMask) >= 36 ? safeMask : filledMask;
+
+        var filledCount = CountTrue(activeMask);
         var fillRatio = (float)filledCount / (boxW * boxH);
         var invScaleX = (double)origW / workW;
         var invScaleY = (double)origH / workH;
@@ -136,21 +139,64 @@ public sealed class SmartBubbleSegmenter : IPointBubbleSegmenter
         RegionShape shape;
         RegionType suggestedType;
 
-        if (fillRatio >= 0.87f)
+        if (fillRatio >= 0.85f)
         {
-            shape = new RectShape(minX * invScaleX, minY * invScaleY, boxW * invScaleX, boxH * invScaleY);
+            var insetX = Math.Min(6.0, boxW * invScaleX * 0.035);
+            var insetY = Math.Min(6.0, boxH * invScaleY * 0.035);
+            shape = new RectShape(
+                minX * invScaleX + insetX,
+                minY * invScaleY + insetY,
+                Math.Max(10, boxW * invScaleX - 2 * insetX),
+                Math.Max(10, boxH * invScaleY - 2 * insetY));
             suggestedType = RegionType.Caption;
         }
         else
         {
-            var contour = ExtractContourPolygon(filledMask, boxW, boxH, minX, minY, invScaleX, invScaleY);
+            var contour = ExtractContourPolygon(activeMask, boxW, boxH, minX, minY, invScaleX, invScaleY);
             shape = contour.Count >= 4
                 ? new PolygonShape(contour)
-                : new RectShape(minX * invScaleX, minY * invScaleY, boxW * invScaleX, boxH * invScaleY);
+                : new RectShape(minX * invScaleX + 4, minY * invScaleY + 4, Math.Max(10, boxW * invScaleX - 8), Math.Max(10, boxH * invScaleY - 8));
             suggestedType = RegionType.Speech;
         }
 
         return new DetectedBubble(shape, suggestedType, 0.95f);
+    }
+
+    private static bool[] ErodeMask(bool[] mask, int w, int h, int radius)
+    {
+        var result = new bool[w * h];
+        for (var y = radius; y < h - radius; y++)
+        {
+            for (var x = radius; x < w - radius; x++)
+            {
+                if (!mask[y * w + x])
+                    continue;
+
+                var keep = true;
+                for (var dy = -radius; dy <= radius && keep; dy++)
+                {
+                    var row = (y + dy) * w;
+                    for (var dx = -radius; dx <= radius; dx++)
+                    {
+                        if (!mask[row + x + dx])
+                        {
+                            keep = false;
+                            break;
+                        }
+                    }
+                }
+                result[y * w + x] = keep;
+            }
+        }
+        return result;
+    }
+
+    private static int CountTrue(bool[] mask)
+    {
+        var count = 0;
+        for (var i = 0; i < mask.Length; i++)
+            if (mask[i]) count++;
+        return count;
     }
 
     private static bool TryFindSeedPixel(SKColor[] pixels, int w, int h, int startX, int startY, out int seedX, out int seedY)
