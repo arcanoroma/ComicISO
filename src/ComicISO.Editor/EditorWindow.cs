@@ -25,8 +25,7 @@ namespace ComicISO.Editor;
 public enum EditorTool
 {
     MagicWand,
-    PenTool,
-    Select
+    PenTool
 }
 
 public sealed class EditorWindow : Window
@@ -41,7 +40,6 @@ public sealed class EditorWindow : Window
     private readonly MenuItem _languageMenu;
     private readonly Button _magicWandBtn;
     private readonly Button _penToolBtn;
-    private readonly Button _selectToolBtn;
     private readonly ToggleButton _toggleTextBtn;
     private readonly ToggleButton _toggleBordersBtn;
 
@@ -112,7 +110,11 @@ public sealed class EditorWindow : Window
     private bool _isDraggingPenHandle;
 
     private static readonly IBrush ActiveToolBrush = new SolidColorBrush(Color.Parse("#2D6CDF"));
-    private static readonly IBrush IdleToolBrush = new SolidColorBrush(Color.Parse("#2A2E38"));
+    private static readonly IBrush IdleToolBrush = new SolidColorBrush(Color.Parse("#262A34"));
+    private static readonly IBrush ActiveBorderBrush = new SolidColorBrush(Color.Parse("#5A93FF"));
+    private static readonly IBrush IdleBorderBrush = new SolidColorBrush(Color.Parse("#343946"));
+    private static readonly IBrush ActiveIconForeground = Brushes.White;
+    private static readonly IBrush IdleIconForeground = new SolidColorBrush(Color.Parse("#C5CDDF"));
 
     public EditorWindow(string? initialPath = null)
     {
@@ -191,7 +193,7 @@ public sealed class EditorWindow : Window
         // --- PHOTOSHOP-STYLE LEFT SQUARE ICON TOOLBAR ---
         _magicWandBtn = CreateSquareToolButton(
             EditorIcons.MagicWand,
-            "Magic Wand — Click inside any bubble, caption, or thought cloud to trace contour & run OCR",
+            "Magic Wand — Click an empty bubble to trace contour + OCR + translate; click an existing contour to select it",
             () => SetActiveTool(EditorTool.MagicWand));
 
         _penToolBtn = CreateSquareToolButton(
@@ -199,13 +201,8 @@ public sealed class EditorWindow : Window
             "Pen Tool — Click for sharp polygon corners, click & drag for Bézier curves (click first point or Enter to close)",
             () => SetActiveTool(EditorTool.PenTool));
 
-        _selectToolBtn = CreateSquareToolButton(
-            EditorIcons.SelectArrow,
-            "Select Tool — Click an existing contour to select it",
-            () => SetActiveTool(EditorTool.Select));
-
         _toggleTextBtn = CreateSquareToggleButton(
-            EditorIcons.ToggleText,
+            EditorIcons.TextVisible,
             "Hide / Show Dynamic Text — Quickly compare cleaned artwork against rendered text");
         _toggleTextBtn.IsCheckedChanged += (_, _) =>
         {
@@ -214,7 +211,7 @@ public sealed class EditorWindow : Window
         };
 
         _toggleBordersBtn = CreateSquareToggleButton(
-            EditorIcons.ToggleBorders,
+            EditorIcons.BordersVisible,
             "Hide / Show Contour Borders — Toggle animated marching-ants outlines");
         _toggleBordersBtn.IsCheckedChanged += (_, _) =>
         {
@@ -224,21 +221,20 @@ public sealed class EditorWindow : Window
 
         var toolStrip = new Border
         {
-            Width = 50,
-            Background = new SolidColorBrush(Color.Parse("#1F222A")),
+            Width = 54,
+            Background = new SolidColorBrush(Color.Parse("#1D2028")),
             BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
             BorderThickness = new Thickness(0, 0, 1, 0),
-            Padding = new Thickness(6, 10),
+            Padding = new Thickness(7, 12),
             Child = new StackPanel
             {
-                Spacing = 6,
+                Spacing = 8,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Children =
                 {
                     _magicWandBtn,
                     _penToolBtn,
-                    _selectToolBtn,
-                    new Separator { Margin = new Thickness(2, 4) },
+                    new Separator { Margin = new Thickness(4, 4) },
                     _toggleTextBtn,
                     _toggleBordersBtn
                 }
@@ -835,14 +831,17 @@ public sealed class EditorWindow : Window
     {
         var btn = new Button
         {
-            Width = 36,
-            Height = 36,
+            Width = 38,
+            Height = 38,
             Padding = new Thickness(0),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = LayoutVerticalAlignment.Center,
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(7),
             Background = IdleToolBrush,
-            Content = EditorIcons.Create(iconData, 18)
+            BorderBrush = IdleBorderBrush,
+            BorderThickness = new Thickness(1),
+            Foreground = IdleIconForeground,
+            Content = EditorIcons.Create(iconData, 20)
         };
         ToolTip.SetTip(btn, tooltip);
         btn.Click += (_, _) => onClick();
@@ -853,14 +852,17 @@ public sealed class EditorWindow : Window
     {
         var btn = new ToggleButton
         {
-            Width = 36,
-            Height = 36,
+            Width = 38,
+            Height = 38,
             Padding = new Thickness(0),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = LayoutVerticalAlignment.Center,
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(7),
             Background = IdleToolBrush,
-            Content = EditorIcons.Create(iconData, 18)
+            BorderBrush = IdleBorderBrush,
+            BorderThickness = new Thickness(1),
+            Foreground = IdleIconForeground,
+            Content = EditorIcons.Create(iconData, 20)
         };
         ToolTip.SetTip(btn, tooltip);
         return btn;
@@ -873,19 +875,30 @@ public sealed class EditorWindow : Window
         UpdateToolButtonHighlights();
         _statusText.Text = tool switch
         {
-            EditorTool.MagicWand => "Magic Wand: click inside any bubble, caption, or thought cloud to trace contour & OCR.",
-            EditorTool.PenTool => "Pen Tool: click = polygon corner | click + drag = Bézier curve | click first point or Enter to close | Esc to cancel.",
-            _ => "Select: click a contour to select it, or click its red ✕ to delete and restore artwork."
+            EditorTool.MagicWand => "Magic Wand: click an existing contour to select it, or click a new bubble to trace contour + OCR + translate.",
+            _ => "Pen Tool: click = polygon corner | click + drag = Bézier curve | click first point or Enter to close | Esc to cancel."
         };
     }
 
     private void UpdateToolButtonHighlights()
     {
-        _magicWandBtn.Background = _currentTool == EditorTool.MagicWand ? ActiveToolBrush : IdleToolBrush;
-        _penToolBtn.Background = _currentTool == EditorTool.PenTool ? ActiveToolBrush : IdleToolBrush;
-        _selectToolBtn.Background = _currentTool == EditorTool.Select ? ActiveToolBrush : IdleToolBrush;
-        _toggleTextBtn.Background = _toggleTextBtn.IsChecked == true ? ActiveToolBrush : IdleToolBrush;
-        _toggleBordersBtn.Background = _toggleBordersBtn.IsChecked == true ? ActiveToolBrush : IdleToolBrush;
+        StyleToolButton(_magicWandBtn, _currentTool == EditorTool.MagicWand);
+        StyleToolButton(_penToolBtn, _currentTool == EditorTool.PenTool);
+
+        var textHidden = _toggleTextBtn.IsChecked == true;
+        _toggleTextBtn.Content = EditorIcons.Create(textHidden ? EditorIcons.TextHidden : EditorIcons.TextVisible, 20);
+        StyleToolButton(_toggleTextBtn, textHidden);
+
+        var bordersHidden = _toggleBordersBtn.IsChecked == true;
+        _toggleBordersBtn.Content = EditorIcons.Create(bordersHidden ? EditorIcons.BordersHidden : EditorIcons.BordersVisible, 20);
+        StyleToolButton(_toggleBordersBtn, bordersHidden);
+    }
+
+    private static void StyleToolButton(Button btn, bool active)
+    {
+        btn.Background = active ? ActiveToolBrush : IdleToolBrush;
+        btn.BorderBrush = active ? ActiveBorderBrush : IdleBorderBrush;
+        btn.Foreground = active ? ActiveIconForeground : IdleIconForeground;
     }
 
     private void RebuildLanguageMenu()
@@ -1279,20 +1292,20 @@ public sealed class EditorWindow : Window
             if (!TryMapPointerToPage(controlPos, out var pt))
                 return;
 
-            if (_currentTool == EditorTool.Select)
-            {
-                SelectRegionAt(pt);
-                return;
-            }
-
             if (_currentTool == EditorTool.MagicWand)
             {
+                // Clicking inside an already existing contour simply selects it!
+                if (TrySelectExistingRegionAt(pt))
+                    return;
+
                 await SmartSelectAtPointAsync(pt, overlayPos);
                 return;
             }
 
             if (_currentTool == EditorTool.PenTool)
             {
+                // If not currently drawing a path and clicking inside an existing contour, select it?
+                // Keep PenTool pure for drawing (including overlapping shapes), only MagicWand auto-selects existing contours.
                 if (_penAnchors.Count >= 3 && (IsNearFirstPenAnchor(controlPos) || e.ClickCount >= 2))
                 {
                     await CommitPenPathAsync(overlayPos);
@@ -1527,18 +1540,31 @@ public sealed class EditorWindow : Window
         _regionOverlay.InvalidateVisual();
     }
 
-    private void SelectRegionAt(Point2D pt)
+    private bool TrySelectExistingRegionAt(Point2D pt)
     {
         var pageLayout = GetOrCreateCurrentPageLayout();
-        if (pageLayout is null)
-            return;
+        if (pageLayout is null || pageLayout.Regions.Count == 0)
+            return false;
 
-        _selectedRegion = pageLayout.Regions
-            .OrderByDescending(r => r.ZIndex)
-            .FirstOrDefault(r => ShapeGeometry.GetBounds(r.Shape).Contains((float)pt.X, (float)pt.Y));
+        TextRegion? hit = null;
+        foreach (var region in pageLayout.Regions.OrderByDescending(r => r.ZIndex))
+        {
+            using var path = ShapeGeometry.CreatePath(region.Shape);
+            if (path.Contains((float)pt.X, (float)pt.Y))
+            {
+                hit = region;
+                break;
+            }
+        }
 
+        if (hit is null)
+            return false;
+
+        _selectedRegion = hit;
         LoadSelectedRegionIntoInspector();
         RenderCurrentPage();
+        _statusText.Text = $"Selected contour '{hit.Id}'. Click its red ✕ to delete and restore original artwork.";
+        return true;
     }
 
     // --- CLEANING, AUTO-DETECT, AND NON-DESTRUCTIVE DELETE ---
