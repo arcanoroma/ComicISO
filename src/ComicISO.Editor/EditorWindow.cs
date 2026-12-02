@@ -117,6 +117,11 @@ public sealed class EditorWindow : Window
     private static readonly IBrush ActiveIconForeground = Brushes.White;
     private static readonly IBrush IdleIconForeground = new SolidColorBrush(Color.Parse("#C5CDDF"));
 
+    private readonly Cursor _magicWandCursor = EditorIcons.CreateMagicWandCursor();
+    private readonly Cursor _crossCursor = new(StandardCursorType.Cross);
+    private readonly Cursor _arrowCursor = new(StandardCursorType.Arrow);
+    private readonly Cursor _hiddenCursor = new(StandardCursorType.None);
+
     public EditorWindow(string? initialPath = null)
     {
         _initialCliPath = initialPath;
@@ -350,7 +355,7 @@ public sealed class EditorWindow : Window
             Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = LayoutVerticalAlignment.Center,
-            Cursor = new Cursor(StandardCursorType.Cross)
+            Cursor = _magicWandCursor
         };
         _canvasImage.PointerPressed += OnCanvasPointerPressed;
         _canvasImage.PointerMoved += OnCanvasPointerMoved;
@@ -879,6 +884,7 @@ public sealed class EditorWindow : Window
         _currentTool = tool;
         ClearPenPath();
         UpdateToolButtonHighlights();
+        UpdateCanvasCursor(overlayPos: null, controlPos: null);
         _statusText.Text = tool switch
         {
             EditorTool.MagicWand => "Magic Wand: click an existing contour to select it, or click a new bubble to trace contour + OCR + translate.",
@@ -1278,12 +1284,58 @@ public sealed class EditorWindow : Window
         if (position.HasValue)
             _regionOverlay.SpinnerPosition = position.Value;
 
-        // Hide crosshair cursor while spinning so the user clearly sees an operation is in progress
-        _canvasImage.Cursor = phase == PointerSpinnerPhase.None
-            ? new Cursor(StandardCursorType.Cross)
-            : new Cursor(StandardCursorType.None);
-
+        UpdateCanvasCursor(position, position);
         _regionOverlay.InvalidateVisual();
+    }
+
+    private void UpdateCanvasCursor(Point? overlayPos, Point? controlPos)
+    {
+        if (_regionOverlay.SpinnerPhase != PointerSpinnerPhase.None)
+        {
+            _canvasImage.Cursor = _hiddenCursor;
+            return;
+        }
+
+        if (overlayPos.HasValue)
+        {
+            // Red X delete button or any language tag -> standard arrow
+            if (_regionOverlay.HitTestDeleteButton(overlayPos.Value) ||
+                _regionOverlay.HitTestLanguageTag(overlayPos.Value, out _, out _))
+            {
+                _canvasImage.Cursor = _arrowCursor;
+                return;
+            }
+        }
+
+        // Inside any existing contour (when not actively drawing a Pen path) -> standard arrow
+        if (controlPos.HasValue && _penAnchors.Count == 0 && TryMapPointerToPage(controlPos.Value, out var pagePt))
+        {
+            if (IsPointInsideAnyRegion(pagePt))
+            {
+                _canvasImage.Cursor = _arrowCursor;
+                return;
+            }
+        }
+
+        // Default cursor matches the active tool: Magic Wand icon or Crosshair for manual Pen Tool
+        _canvasImage.Cursor = _currentTool == EditorTool.MagicWand
+            ? _magicWandCursor
+            : _crossCursor;
+    }
+
+    private bool IsPointInsideAnyRegion(Point2D pt)
+    {
+        var pageLayout = GetOrCreateCurrentPageLayout();
+        if (pageLayout is null || pageLayout.Regions.Count == 0)
+            return false;
+
+        foreach (var region in pageLayout.Regions)
+        {
+            using var path = ShapeGeometry.CreatePath(region.Shape);
+            if (path.Contains((float)pt.X, (float)pt.Y))
+                return true;
+        }
+        return false;
     }
 
     // --- CANVAS INTERACTION (RED X, MAGIC WAND, PEN TOOL, SELECT) ---
@@ -1507,16 +1559,18 @@ public sealed class EditorWindow : Window
 
     private void OnCanvasPointerMoved(object? sender, PointerEventArgs e)
     {
-        // Keep spinning indicator anchored right on the cursor as the mouse moves!
         var overlayPos = e.GetPosition(_regionOverlay);
+        var controlPos = e.GetPosition(_canvasImage);
+
         _regionOverlay.SpinnerPosition = overlayPos;
         if (_regionOverlay.SpinnerPhase != PointerSpinnerPhase.None)
             _regionOverlay.InvalidateVisual();
 
+        UpdateCanvasCursor(overlayPos, controlPos);
+
         if (_currentTool != EditorTool.PenTool || _penAnchors.Count == 0)
             return;
 
-        var controlPos = e.GetPosition(_canvasImage);
         if (!TryMapPointerToPage(controlPos, out var current))
             return;
 

@@ -1,5 +1,9 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using SkiaSharp;
 
 namespace ComicISO.Editor;
 
@@ -15,6 +19,87 @@ public static class EditorIcons
         Width = size,
         Height = size
     };
+
+    /// <summary>
+    /// Renders a crisp 32x32 Photoshop-style Magic Wand cursor with dark outline,
+    /// white wand body, and gold sparkles, with the hotspot pinned to the glowing tip (7, 7).
+    /// </summary>
+    public static Cursor CreateMagicWandCursor()
+    {
+        using var surface = SKSurface.Create(new SKImageInfo(32, 32, SKColorType.Rgba8888, SKAlphaType.Premul));
+        var c = surface.Canvas;
+        c.Clear(SKColors.Transparent);
+
+        // Wand shaft pointing top-left (tip at 7,7 -> handle at 26,26)
+        using var wandPath = new SKPathBuilder()
+            .MoveTo(7, 9)
+            .LineTo(9, 7)
+            .LineTo(27, 25)
+            .LineTo(25, 27)
+            .Close()
+            .Detach();
+
+        using var outlinePaint = new SKPaint
+        {
+            Color = SKColors.Black,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 2.6f,
+            StrokeJoin = SKStrokeJoin.Round,
+            IsAntialias = true
+        };
+        using var whiteFill = new SKPaint
+        {
+            Color = SKColors.White,
+            Style = SKPaintStyle.Fill,
+            IsAntialias = true
+        };
+        using var tipFill = new SKPaint
+        {
+            Color = new SKColor(255, 215, 0),
+            Style = SKPaintStyle.Fill,
+            IsAntialias = true
+        };
+
+        // Draw shaft
+        c.DrawPath(wandPath, outlinePaint);
+        c.DrawPath(wandPath, whiteFill);
+
+        // Glowing wand tip band
+        using var tipPath = new SKPathBuilder()
+            .MoveTo(7, 9)
+            .LineTo(9, 7)
+            .LineTo(13, 11)
+            .LineTo(11, 13)
+            .Close()
+            .Detach();
+        c.DrawPath(tipPath, tipFill);
+
+        // Sparkle rays around the tip (7, 7)
+        using var rayOutline = new SKPaint { Color = SKColors.Black, StrokeWidth = 2.6f, StrokeCap = SKStrokeCap.Round, IsAntialias = true };
+        using var rayGold = new SKPaint { Color = new SKColor(255, 220, 40), StrokeWidth = 1.5f, StrokeCap = SKStrokeCap.Round, IsAntialias = true };
+
+        (float x1, float y1, float x2, float y2)[] rays =
+        [
+            (7, 1, 7, 4),
+            (1, 7, 4, 7),
+            (11, 2, 10, 4.5f),
+            (2, 11, 4.5f, 10),
+            (13, 6, 15.5f, 5),
+            (6, 13, 5, 15.5f)
+        ];
+
+        foreach (var (x1, y1, x2, y2) in rays)
+        {
+            c.DrawLine(x1, y1, x2, y2, rayOutline);
+            c.DrawLine(x1, y1, x2, y2, rayGold);
+        }
+
+        using var img = surface.Snapshot();
+        using var png = img.Encode(SKEncodedImageFormat.Png, 100);
+        using var ms = new MemoryStream(png.ToArray());
+        var bmp = new Bitmap(ms);
+        return new Cursor(bmp, new PixelPoint(7, 7));
+    }
 
     // Magic Wand with 4-point sparkles (Material / Lucide AutoFixHigh silhouette, 24x24)
     public const string MagicWand =
