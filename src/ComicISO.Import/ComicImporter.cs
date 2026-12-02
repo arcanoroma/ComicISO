@@ -140,13 +140,13 @@ public static class ComicImporter
             var webpBytes = encoded.ToArray();
             pageNum++;
             var pageId = $"p{pageNum:D3}";
-            var archivePath = $"pages/{pageNum:D3}.webp";
+            var entryArchivePath = $"pages/{pageNum:D3}.webp";
             AddPageToPackage(package, pageNum, img.Width, img.Height, webpBytes);
 
             if (progress is not null)
             {
                 var thumb = CreateThumbnailPng(img);
-                var pageData = new ImportedPageData(pageNum, pageId, archivePath, img.Width, img.Height, webpBytes, thumb);
+                var pageData = new ImportedPageData(pageNum, pageId, entryArchivePath, img.Width, img.Height, webpBytes, thumb);
                 progress.Report(new ImportProgress(i + 1, total, $"Importing page {i + 1} / {total}...", thumb, pageData));
             }
         }
@@ -216,13 +216,13 @@ public static class ComicImporter
             var webpBytes = encoded.ToArray();
             pageNum++;
             var pageId = $"p{pageNum:D3}";
-            var archivePath = $"pages/{pageNum:D3}.webp";
+            var entryArchivePath = $"pages/{pageNum:D3}.webp";
             AddPageToPackage(package, pageNum, img.Width, img.Height, webpBytes);
 
             if (progress is not null)
             {
                 var thumb = CreateThumbnailPng(img);
-                var pageData = new ImportedPageData(pageNum, pageId, archivePath, img.Width, img.Height, webpBytes, thumb);
+                var pageData = new ImportedPageData(pageNum, pageId, entryArchivePath, img.Width, img.Height, webpBytes, thumb);
                 progress.Report(new ImportProgress(i + 1, rawImages.Count, $"Encoding page {i + 1} / {rawImages.Count}...", thumb, pageData));
             }
         }
