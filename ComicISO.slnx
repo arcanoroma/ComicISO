@@ -1,6 +1,9 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/ComicISO.Format/ComicISO.Format.csproj" />
+    <Project Path="src/ComicISO.Reader.Core/ComicISO.Reader.Core.csproj" />
+    <Project Path="src/ComicISO.Reader.Desktop/ComicISO.Reader.Desktop.csproj" />
+    <Project Path="src/ComicISO.Rendering/ComicISO.Rendering.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/ComicISO.Tests/ComicISO.Tests.csproj" />

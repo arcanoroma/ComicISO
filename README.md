@@ -25,11 +25,12 @@ ComicISO/
 │   └── FORMAT_SPEC.md          # Full .ciso v1.0 format specification
 ├── src/
 │   ├── ComicISO.Format/        # .ciso ZIP container & XML reader/writer (implemented)
-│   ├── ComicISO.Rendering/     # Shared SkiaSharp + HarfBuzzSharp page & text renderer (planned)
+│   ├── ComicISO.Rendering/     # Shared SkiaSharp page & dynamic text renderer (implemented)
+│   ├── ComicISO.Reader.Core/   # Shared Avalonia UI Reader for Desktop, Mobile & Web (implemented)
+│   ├── ComicISO.Reader.Desktop/# Avalonia Desktop Reader host for Win / macOS / Linux (implemented)
 │   ├── ComicISO.Import/        # Importers for CBZ, CBR, PDF, and image folders (planned)
 │   ├── ComicISO.AI/            # Local ONNX pipelines for detection, inpainting, OCR (planned)
-│   ├── ComicISO.Editor/        # Avalonia Desktop Editor for Windows, macOS, Linux (planned)
-│   └── ComicISO.Reader/        # Avalonia Cross-Platform Reader for Desktop, Mobile & Web (planned)
+│   └── ComicISO.Editor/        # Avalonia Desktop Editor for Windows, macOS, Linux (planned)
 └── tests/
     └── ComicISO.Tests/         # Unit tests for format & rendering
 ```
@@ -43,11 +44,13 @@ See [docs/FORMAT_SPEC.md](docs/FORMAT_SPEC.md) for the complete `.ciso` v1.0 spe
 ### Prerequisites
 - [.NET 10 SDK](https://dotnet.microsoft.com/download)
 
-### Build & Test
+### Build, Test & Run the Reader
 ```bash
 dotnet build
 dotnet test
+dotnet run --project src/ComicISO.Reader.Desktop
 ```
+The Reader launches with a built-in 2-page demo comic in **Italiano, English, and Español** so you can try live language switching, font scaling, and region outlines immediately.
 
 ## Contributing
 
