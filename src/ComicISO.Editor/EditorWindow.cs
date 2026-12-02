@@ -36,6 +36,7 @@ public sealed class EditorWindow : Window
     private readonly ComicAnalysisPipeline _aiPipeline = new();
 
     private readonly ListBox _pagesList;
+    private readonly ListBox _regionsList;
     private readonly ComboBox _languageCombo;
     private readonly ComboBox _toolCombo;
     private readonly ToggleButton _toggleTextBtn;
@@ -54,7 +55,8 @@ public sealed class EditorWindow : Window
 
     // Inspector controls
     private readonly TextBox _titleBox;
-    private readonly TextBlock _selectedRegionLabel;
+    private readonly TextBox _regionIdBox;
+    private readonly Button _renameRegionIdBtn;
     private readonly ComboBox _regionTypeCombo;
     private readonly ComboBox _regionStyleCombo;
     private readonly ComboBox _regionFontCombo;
@@ -167,7 +169,7 @@ public sealed class EditorWindow : Window
             }
         };
 
-        // --- LEFT SIDEBAR (PAGES) ---
+        // --- LEFT SIDEBAR (PAGES + REGIONS ID->TEXT) ---
         _pagesList = new ListBox { Background = new SolidColorBrush(Color.Parse("#1C1F26")) };
         _pagesList.SelectionChanged += (_, _) =>
         {
@@ -181,22 +183,42 @@ public sealed class EditorWindow : Window
             }
         };
 
+        _regionsList = new ListBox { Background = new SolidColorBrush(Color.Parse("#1C1F26")) };
+        _regionsList.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents) return;
+            var pageLayout = GetOrCreateCurrentPageLayout();
+            if (pageLayout is not null && _regionsList.SelectedIndex >= 0 && _regionsList.SelectedIndex < pageLayout.Regions.Count)
+            {
+                _selectedRegion = pageLayout.Regions[_regionsList.SelectedIndex];
+                LoadSelectedRegionIntoInspector();
+                RenderCurrentPage();
+            }
+        };
+
+        var leftGrid = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,*,Auto,*")
+        };
+        var pagesHeader = CreateSectionHeader("PAGES");
+        var regionsHeader = CreateSectionHeader("REGIONS (ID → TEXT)");
+        Grid.SetRow(pagesHeader, 0);
+        Grid.SetRow(_pagesList, 1);
+        Grid.SetRow(regionsHeader, 2);
+        Grid.SetRow(_regionsList, 3);
+        leftGrid.Children.Add(pagesHeader);
+        leftGrid.Children.Add(_pagesList);
+        leftGrid.Children.Add(regionsHeader);
+        leftGrid.Children.Add(_regionsList);
+
         var leftPane = new Border
         {
-            Width = 170,
+            Width = 215,
             Background = new SolidColorBrush(Color.Parse("#1C1F26")),
             BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
             BorderThickness = new Thickness(0, 0, 1, 0),
-            Child = new DockPanel
-            {
-                Children =
-                {
-                    CreateSectionHeader("PAGES"),
-                    _pagesList
-                }
-            }
+            Child = leftGrid
         };
-        DockPanel.SetDock(leftPane.Child is DockPanel dpL ? dpL.Children[0] : leftPane, Dock.Top);
 
         // --- CENTER CANVAS + ANIMATED MARCHING ANTS OVERLAY ---
         _canvasImage = new Image
@@ -242,7 +264,9 @@ public sealed class EditorWindow : Window
                 _package.Manifest.Metadata.Title = _titleBox.Text ?? string.Empty;
         };
 
-        _selectedRegionLabel = new TextBlock { Text = "No region selected", Foreground = Brushes.LightGray, FontSize = 12 };
+        _regionIdBox = new TextBox { PlaceholderText = "No region selected" };
+        _renameRegionIdBtn = new Button { Content = "Rename ID" };
+        _renameRegionIdBtn.Click += (_, _) => RenameSelectedRegionId();
 
         _regionTypeCombo = new ComboBox { ItemsSource = Enum.GetValues<RegionType>(), HorizontalAlignment = HorizontalAlignment.Stretch };
         _regionTypeCombo.SelectionChanged += (_, _) =>
@@ -330,6 +354,7 @@ public sealed class EditorWindow : Window
         {
             if (_suppressUiEvents || _selectedRegion is null) return;
             SetRegionText(_selectedRegion.Id, _regionTextBox.Text ?? string.Empty);
+            RefreshRegionsList();
             RenderCurrentPage();
         };
 
@@ -354,6 +379,12 @@ public sealed class EditorWindow : Window
         };
         _deleteRegionBtn.Click += (_, _) => DeleteSelectedRegion();
 
+        var regionIdRow = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(_renameRegionIdBtn, Dock.Right);
+        _renameRegionIdBtn.Margin = new Thickness(6, 0, 0, 0);
+        regionIdRow.Children.Add(_renameRegionIdBtn);
+        regionIdRow.Children.Add(_regionIdBox);
+
         var inspectorStack = new StackPanel
         {
             Spacing = 10,
@@ -363,8 +394,8 @@ public sealed class EditorWindow : Window
                 new TextBlock { Text = "COMIC TITLE", FontSize = 11, Foreground = Brushes.Gray },
                 _titleBox,
                 new Separator(),
-                new TextBlock { Text = "SELECTED REGION", FontSize = 11, Foreground = Brushes.Gray },
-                _selectedRegionLabel,
+                new TextBlock { Text = "CONTOUR / TEXT ID", FontSize = 11, Foreground = Brushes.Gray },
+                regionIdRow,
                 new TextBlock { Text = "Type", FontSize = 12, Foreground = Brushes.LightGray },
                 _regionTypeCombo,
                 new TextBlock { Text = "Style", FontSize = 12, Foreground = Brushes.LightGray },
@@ -595,7 +626,7 @@ public sealed class EditorWindow : Window
                 return;
             }
 
-            var regionId = $"{pageLayout.PageId}-r{pageLayout.Regions.Count + 1:D2}";
+            var regionId = GenerateUniqueRegionId(pageLayout);
             var region = new TextRegion
             {
                 Id = regionId,
@@ -660,7 +691,7 @@ public sealed class EditorWindow : Window
         if (pageLayout is null)
             return;
 
-        var regionId = $"{pageLayout.PageId}-r{pageLayout.Regions.Count + 1:D2}";
+        var regionId = GenerateUniqueRegionId(pageLayout);
         var shape = BuildShapeForTool(_currentTool, _dragStart, end);
 
         var region = new TextRegion
@@ -826,7 +857,11 @@ public sealed class EditorWindow : Window
         _suppressUiEvents = true;
         try
         {
+            RefreshRegionsList();
+
             var hasRegion = _selectedRegion is not null;
+            _regionIdBox.IsEnabled = hasRegion;
+            _renameRegionIdBtn.IsEnabled = hasRegion;
             _regionTypeCombo.IsEnabled = hasRegion;
             _regionStyleCombo.IsEnabled = hasRegion;
             _regionFontCombo.IsEnabled = hasRegion;
@@ -840,13 +875,13 @@ public sealed class EditorWindow : Window
 
             if (_selectedRegion is null)
             {
-                _selectedRegionLabel.Text = "No region selected";
+                _regionIdBox.Text = string.Empty;
                 _regionTextBox.Text = string.Empty;
                 _fontSizeInput.Value = 0;
                 return;
             }
 
-            _selectedRegionLabel.Text = $"ID: {_selectedRegion.Id}";
+            _regionIdBox.Text = _selectedRegion.Id;
             _regionTypeCombo.SelectedItem = _selectedRegion.Type;
             _regionStyleCombo.SelectedItem = _selectedRegion.StyleId;
             _rotationInput.Value = (decimal)_selectedRegion.Rotation;
@@ -867,6 +902,91 @@ public sealed class EditorWindow : Window
         {
             _suppressUiEvents = false;
         }
+    }
+
+    private void RefreshRegionsList()
+    {
+        var prevSuppress = _suppressUiEvents;
+        _suppressUiEvents = true;
+        try
+        {
+            var pageLayout = GetOrCreateCurrentPageLayout();
+            if (pageLayout is null)
+            {
+                _regionsList.ItemsSource = null;
+                return;
+            }
+
+            var items = pageLayout.Regions.Select(r =>
+            {
+                var txt = FindLocaleEntry(r.Id)?.Content ?? string.Empty;
+                var preview = txt.Length > 22 ? txt[..22] + "…" : txt;
+                return string.IsNullOrWhiteSpace(preview) ? $"{r.Id}" : $"{r.Id}: {preview}";
+            }).ToList();
+
+            _regionsList.ItemsSource = items;
+            _regionsList.SelectedIndex = _selectedRegion is null
+                ? -1
+                : pageLayout.Regions.IndexOf(_selectedRegion);
+        }
+        finally
+        {
+            _suppressUiEvents = prevSuppress;
+        }
+    }
+
+    private void RenameSelectedRegionId()
+    {
+        var pageLayout = GetOrCreateCurrentPageLayout();
+        if (_selectedRegion is null || pageLayout is null)
+            return;
+
+        var newId = (_regionIdBox.Text ?? string.Empty).Trim();
+        var oldId = _selectedRegion.Id;
+        if (string.IsNullOrWhiteSpace(newId) || string.Equals(newId, oldId, StringComparison.Ordinal))
+            return;
+
+        var duplicate = _package.Layout.Pages
+            .SelectMany(p => p.Regions)
+            .Any(r => !ReferenceEquals(r, _selectedRegion) && string.Equals(r.Id, newId, StringComparison.OrdinalIgnoreCase));
+
+        if (duplicate)
+        {
+            _statusText.Text = $"Region ID '{newId}' already exists. Choose a unique ID.";
+            _regionIdBox.Text = oldId;
+            return;
+        }
+
+        _selectedRegion.Id = newId;
+        foreach (var locale in _package.Locales.Values)
+        {
+            foreach (var entry in locale.Entries)
+            {
+                if (string.Equals(entry.RegionId, oldId, StringComparison.OrdinalIgnoreCase))
+                    entry.RegionId = newId;
+            }
+        }
+
+        RefreshRegionsList();
+        RenderCurrentPage();
+        _statusText.Text = $"Renamed contour & linked texts from '{oldId}' to '{newId}'.";
+    }
+
+    private string GenerateUniqueRegionId(PageLayout pageLayout)
+    {
+        var existing = new HashSet<string>(
+            _package.Layout.Pages.SelectMany(p => p.Regions).Select(r => r.Id),
+            StringComparer.OrdinalIgnoreCase);
+
+        var idx = pageLayout.Regions.Count + 1;
+        string candidate;
+        do
+        {
+            candidate = $"{pageLayout.PageId}-r{idx:D2}";
+            idx++;
+        } while (existing.Contains(candidate));
+
+        return candidate;
     }
 
     private void RefreshFontCombo()

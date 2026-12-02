@@ -64,12 +64,12 @@ public sealed class RegionOverlayControl : Control
         foreach (var region in Regions)
         {
             var isSelected = ReferenceEquals(region, SelectedRegion);
-            DrawShape(context, region.Shape, scaleX, scaleY, region.Rotation, darkBacking, isSelected ? selectedAnts : normalAnts);
+            DrawShape(context, region.Shape, scaleX, scaleY, region.Rotation, darkBacking, isSelected ? selectedAnts : normalAnts, region.Id, isSelected);
         }
 
         if (PreviewShape is not null)
         {
-            DrawShape(context, PreviewShape, scaleX, scaleY, 0, darkBacking, previewAnts);
+            DrawShape(context, PreviewShape, scaleX, scaleY, 0, darkBacking, previewAnts, label: null, isSelected: false);
         }
     }
 
@@ -80,9 +80,11 @@ public sealed class RegionOverlayControl : Control
         double scaleY,
         double rotationDegrees,
         Pen backingPen,
-        Pen antsPen)
+        Pen antsPen,
+        string? label,
+        bool isSelected)
     {
-        var geometry = BuildGeometry(shape, scaleX, scaleY, out var center);
+        var geometry = BuildGeometry(shape, scaleX, scaleY, out var center, out var topLeft);
         if (geometry is null)
             return;
 
@@ -103,9 +105,39 @@ public sealed class RegionOverlayControl : Control
             context.DrawGeometry(null, backingPen, geometry);
             context.DrawGeometry(null, antsPen, geometry);
         }
+
+        if (!string.IsNullOrWhiteSpace(label))
+            DrawIdBadge(context, label, topLeft, isSelected);
     }
 
-    private static Geometry? BuildGeometry(RegionShape shape, double sx, double sy, out Point center)
+    private static void DrawIdBadge(DrawingContext context, string id, Point anchor, bool isSelected)
+    {
+        IBrush fg = isSelected ? Brushes.Black : new SolidColorBrush(Color.FromRgb(0, 225, 255));
+        var bg = isSelected
+            ? new SolidColorBrush(Color.FromArgb(240, 255, 200, 0))
+            : new SolidColorBrush(Color.FromArgb(215, 18, 22, 30));
+
+        var formatted = new FormattedText(
+            id,
+            System.Globalization.CultureInfo.InvariantCulture,
+            FlowDirection.LeftToRight,
+            new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Bold),
+            11,
+            fg);
+
+        const double padX = 5;
+        const double padY = 2;
+        var badgeW = formatted.Width + padX * 2;
+        var badgeH = formatted.Height + padY * 2;
+        var bx = Math.Max(2, anchor.X);
+        var by = Math.Max(2, anchor.Y - badgeH - 2);
+
+        var rect = new Rect(bx, by, badgeW, badgeH);
+        context.DrawRectangle(bg, null, rect, 4, 4);
+        context.DrawText(formatted, new Point(bx + padX, by + padY));
+    }
+
+    private static Geometry? BuildGeometry(RegionShape shape, double sx, double sy, out Point center, out Point topLeft)
     {
         switch (shape)
         {
@@ -113,12 +145,14 @@ public sealed class RegionOverlayControl : Control
             {
                 var rect = new Rect(r.X * sx, r.Y * sy, r.Width * sx, r.Height * sy);
                 center = rect.Center;
+                topLeft = rect.TopLeft;
                 return new RectangleGeometry(rect);
             }
             case EllipseShape e:
             {
                 var rect = new Rect((e.Cx - e.Rx) * sx, (e.Cy - e.Ry) * sy, e.Rx * 2 * sx, e.Ry * 2 * sy);
                 center = rect.Center;
+                topLeft = rect.TopLeft;
                 return new EllipseGeometry(rect);
             }
             case PolygonShape p when p.Points.Count >= 3:
@@ -144,10 +178,12 @@ public sealed class RegionOverlayControl : Control
                     ctx.EndFigure(isClosed: true);
                 }
                 center = new Point((minX + maxX) / 2.0, (minY + maxY) / 2.0);
+                topLeft = new Point(minX, minY);
                 return geo;
             }
             default:
                 center = default;
+                topLeft = default;
                 return null;
         }
     }
