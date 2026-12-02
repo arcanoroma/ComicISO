@@ -20,6 +20,7 @@ namespace ComicISO.Editor;
 
 public enum EditorTool
 {
+    SmartClick,
     Select,
     DrawRect,
     DrawEllipse,
@@ -31,6 +32,7 @@ public sealed class EditorWindow : Window
     private readonly ComicPageRenderer _renderer = new();
     private readonly IInpaintingProvider _bubbleCleaner = new SmartFillBubbleCleaner();
     private readonly IOcrProvider _ocrProvider = new TesseractOcrProvider();
+    private readonly IPointBubbleSegmenter _pointSegmenter = new SmartBubbleSegmenter();
     private readonly ComicAnalysisPipeline _aiPipeline = new();
 
     private readonly ListBox _pagesList;
@@ -69,7 +71,7 @@ public sealed class EditorWindow : Window
     private int _currentPageIndex;
     private string _currentLanguage = "it";
     private TextRegion? _selectedRegion;
-    private EditorTool _currentTool = EditorTool.DrawEllipse;
+    private EditorTool _currentTool = EditorTool.SmartClick;
     private bool _suppressUiEvents;
 
     // Drag-to-draw state (in logical page coordinates)
@@ -539,7 +541,7 @@ public sealed class EditorWindow : Window
         _statusText.Text = $"Added language '{name}' ({code}).";
     }
 
-    private void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
+    private async void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!TryMapPointerToPage(e.GetPosition(_canvasImage), out var pt))
             return;
@@ -550,8 +552,76 @@ public sealed class EditorWindow : Window
             return;
         }
 
+        if (_currentTool == EditorTool.SmartClick)
+        {
+            await SmartSelectAtPointAsync(pt);
+            return;
+        }
+
         _isDragging = true;
         _dragStart = pt;
+    }
+
+    private async Task SmartSelectAtPointAsync(Point2D clickPoint)
+    {
+        if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
+            return;
+
+        var page = _package.Manifest.Pages[_currentPageIndex];
+        if (!_package.Pages.TryGetValue(page.File, out var pageBytes))
+            return;
+
+        var pageLayout = GetOrCreateCurrentPageLayout();
+        if (pageLayout is null)
+            return;
+
+        var lang = _currentLanguage;
+        SetBusy(true, "Tracing bubble contour & running OCR...", indeterminate: true);
+        try
+        {
+            var (detected, recognizedText) = await Task.Run(() =>
+            {
+                var bubble = _pointSegmenter.SegmentAtPoint(pageBytes, clickPoint);
+                if (bubble is null)
+                    return ((DetectedBubble?)null, string.Empty);
+
+                var ocrText = _ocrProvider.RecognizeText(pageBytes, bubble.Shape, lang);
+                return (bubble, ocrText);
+            });
+
+            if (detected is null)
+            {
+                _statusText.Text = "Could not find an enclosed bubble at that click point. Try clicking inside a bubble or use DrawRect/DrawCloud.";
+                return;
+            }
+
+            var regionId = $"{pageLayout.PageId}-r{pageLayout.Regions.Count + 1:D2}";
+            var region = new TextRegion
+            {
+                Id = regionId,
+                Type = detected.SuggestedType,
+                StyleId = detected.SuggestedType == RegionType.Caption ? "caption" : (_package.Layout.Styles.FirstOrDefault()?.Id ?? "dialogue"),
+                ZIndex = pageLayout.Regions.Count + 1,
+                AutoFit = true,
+                Shape = detected.Shape,
+                Padding = new RegionPadding(10, 14, 10, 14)
+            };
+
+            pageLayout.Regions.Add(region);
+            if (!string.IsNullOrWhiteSpace(recognizedText))
+                SetRegionText(region.Id, recognizedText);
+
+            _selectedRegion = region;
+            LoadSelectedRegionIntoInspector();
+            RenderCurrentPage();
+            _statusText.Text = string.IsNullOrWhiteSpace(recognizedText)
+                ? $"Smart-traced '{region.Id}'. Click 'Clean Bubble Only' to erase original text."
+                : $"Smart-traced '{region.Id}' + OCR loaded! Click 'Clean Bubble Only' to erase original ink.";
+        }
+        finally
+        {
+            SetBusy(false);
+        }
     }
 
     private void OnCanvasPointerMoved(object? sender, PointerEventArgs e)

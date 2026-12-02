@@ -91,6 +91,12 @@ public class ComicAiTests
         var text = ocr.RecognizeText(bytes, detected.Shape, "it");
         if (!string.IsNullOrEmpty(text))
             Assert.Contains("CIAO", text, StringComparison.OrdinalIgnoreCase);
+
+        // Also verify SmartBubbleSegmenter traces the caption even when clicking directly on the black text!
+        var segmenter = new SmartBubbleSegmenter();
+        var clicked = segmenter.SegmentAtPoint(bytes, new Point2D(160, 155));
+        Assert.NotNull(clicked);
+        Assert.IsType<RectShape>(clicked.Shape);
     }
 
     private static byte[] DrawPageWithSpeechBubble()
