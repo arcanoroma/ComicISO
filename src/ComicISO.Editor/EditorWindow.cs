@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -32,21 +33,22 @@ public sealed class EditorWindow : Window
     private readonly IInpaintingProvider _bubbleCleaner = new SmartFillBubbleCleaner();
     private readonly IOcrProvider _ocrProvider = new TesseractOcrProvider();
     private readonly IPointBubbleSegmenter _pointSegmenter = new SmartBubbleSegmenter();
-    private readonly ComicAnalysisPipeline _aiPipeline = new();
 
+    // Menu & Photoshop-style square icon toolbar
+    private readonly MenuItem _languageMenu;
+    private readonly Button _magicWandBtn;
+    private readonly Button _penToolBtn;
+    private readonly Button _selectToolBtn;
+    private readonly Button _autoDetectBtn;
+    private readonly ToggleButton _toggleTextBtn;
+    private readonly ToggleButton _toggleBordersBtn;
+
+    // Navigation & Canvas
     private readonly ListBox _pagesList;
     private readonly ListBox _regionsList;
-    private readonly ComboBox _languageCombo;
-    private readonly ComboBox _toolCombo;
-    private readonly ToggleButton _toggleTextBtn;
-    private readonly CheckBox _previewCheck;
-    private readonly TextBox _newLangBox;
+    private readonly TextBlock _activeLangBadge;
     private readonly TextBlock _statusText;
     private readonly ProgressBar _progressBar;
-    private readonly Button _importBtn;
-    private readonly Button _openBtn;
-    private readonly Button _saveBtn;
-    private readonly Button _autoDetectBtn;
     private readonly Image _canvasImage;
     private readonly Grid _canvasHost;
     private readonly RegionOverlayControl _regionOverlay;
@@ -59,12 +61,11 @@ public sealed class EditorWindow : Window
 
     private sealed record FontChoice(string? FontId, string Label, bool IsBuiltIn);
 
-    // Inspector controls
+    // Right Inspector controls
     private readonly TextBox _titleBox;
     private readonly TextBox _regionIdBox;
     private readonly Button _renameRegionIdBtn;
     private readonly ComboBox _regionTypeCombo;
-    private readonly ComboBox _regionStyleCombo;
     private readonly ComboBox _regionFontCombo;
     private readonly Button _importFontBtn;
     private readonly Slider _fontSizeSlider;
@@ -77,111 +78,161 @@ public sealed class EditorWindow : Window
     private readonly Button _cleanBubbleBtn;
     private readonly Button _deleteRegionBtn;
 
+    // Document & non-destructive editing state
     private ComicPackage _package = CreateBlankPackage();
+    private Dictionary<string, byte[]> _originalPages = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _cleanedRegionIds = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<RegionType, string> _typeFontPresets = EditorSessionManager.CreateDefaultTypeFontPresets();
+
     private int _currentPageIndex;
     private string _currentLanguage = "it";
     private TextRegion? _selectedRegion;
     private EditorTool _currentTool = EditorTool.MagicWand;
     private bool _suppressUiEvents;
+    private bool _allowClose;
+    private readonly string? _initialCliPath;
 
     // Pen Tool (Polygon + Cubic Bézier) state
     private readonly List<PenAnchor> _penAnchors = [];
     private bool _isDraggingPenHandle;
 
+    private static readonly IBrush ActiveToolBrush = new SolidColorBrush(Color.Parse("#2D6CDF"));
+    private static readonly IBrush IdleToolBrush = new SolidColorBrush(Color.Parse("#2A2E38"));
+
     public EditorWindow(string? initialPath = null)
     {
+        _initialCliPath = initialPath;
+
         Title = "ComicISO Editor";
-        Width = 1360;
-        Height = 880;
+        Width = 1400;
+        Height = 900;
         Background = new SolidColorBrush(Color.Parse("#16181D"));
 
-        // --- TOP TOOLBAR ---
-        _importBtn = new Button { Content = "Import CBZ/CBR/PDF/Image" };
-        _importBtn.Click += async (_, _) => await ImportSourceAsync();
+        // --- TOP MENU BAR (File / Language / Presets) ---
+        var fileNewItem = new MenuItem { Header = "_New Project" };
+        fileNewItem.Click += (_, _) => StartNewProject();
 
-        _openBtn = new Button { Content = "Open .ciso" };
-        _openBtn.Click += async (_, _) => await OpenCisoAsync();
+        var fileImportItem = new MenuItem { Header = "_Import (CBZ / CBR / PDF / Images)..." };
+        fileImportItem.Click += async (_, _) => await ImportSourceAsync();
 
-        _saveBtn = new Button { Content = "Save .ciso" };
-        _saveBtn.Click += async (_, _) => await SaveCisoAsync();
+        var fileOpenItem = new MenuItem { Header = "_Open .ciso..." };
+        fileOpenItem.Click += async (_, _) => await OpenCisoAsync();
 
-        _autoDetectBtn = new Button { Content = "Auto-Detect & Clean" };
-        _autoDetectBtn.Click += async (_, _) => await AutoDetectCurrentPageAsync();
+        var fileSaveItem = new MenuItem { Header = "_Save .ciso..." };
+        fileSaveItem.Click += async (_, _) => await SaveCisoAsync();
 
-        _toolCombo = new ComboBox
+        var fileExitItem = new MenuItem { Header = "E_xit" };
+        fileExitItem.Click += (_, _) => Close();
+
+        var fileMenu = new MenuItem
         {
-            Width = 140,
-            ItemsSource = Enum.GetValues<EditorTool>(),
-            SelectedItem = _currentTool
-        };
-        _toolCombo.SelectionChanged += (_, _) =>
-        {
-            if (_toolCombo.SelectedItem is EditorTool tool)
+            Header = "_File",
+            Items =
             {
-                _currentTool = tool;
-                ClearPenPath();
-                _statusText.Text = tool switch
-                {
-                    EditorTool.MagicWand => "MagicWand: click inside any bubble/caption/cloud to trace contour + OCR.",
-                    EditorTool.PenTool => "PenTool: click = polygon corner | click + drag = Bézier curve | click first point or Enter to close | Esc to cancel.",
-                    _ => "Select: click a contour to select it, or click its red ✕ to delete."
-                };
+                fileNewItem,
+                new Separator(),
+                fileImportItem,
+                fileOpenItem,
+                fileSaveItem,
+                new Separator(),
+                fileExitItem
             }
         };
 
-        _languageCombo = new ComboBox { Width = 130 };
-        _languageCombo.SelectionChanged += (_, _) =>
+        _languageMenu = new MenuItem { Header = "_Language" };
+
+        var editPresetsItem = new MenuItem { Header = "_Configure Type Font Presets..." };
+        editPresetsItem.Click += async (_, _) => await OpenPresetsDialogAsync();
+
+        var presetsMenu = new MenuItem
         {
-            if (_suppressUiEvents) return;
-            if (_languageCombo.SelectedItem is LanguageEntry lang)
-            {
-                _currentLanguage = lang.Code;
-                LoadSelectedRegionIntoInspector();
-                RenderCurrentPage();
-            }
+            Header = "_Presets",
+            Items = { editPresetsItem }
         };
 
-        _newLangBox = new TextBox { Width = 64, PlaceholderText = "en" };
-        var addLangBtn = new Button { Content = "+ Lang" };
-        addLangBtn.Click += (_, _) => AddLanguage(_newLangBox.Text);
-
-        _previewCheck = new CheckBox { Content = "Hide Borders", VerticalAlignment = LayoutVerticalAlignment.Center };
-        _previewCheck.IsCheckedChanged += (_, _) => RenderCurrentPage();
-
-        _toggleTextBtn = new ToggleButton
+        var mainMenu = new Menu
         {
-            Content = "Hide Text",
-            VerticalAlignment = LayoutVerticalAlignment.Center
+            Background = new SolidColorBrush(Color.Parse("#1F222A")),
+            Items = { fileMenu, _languageMenu, presetsMenu }
         };
+
+        _activeLangBadge = new TextBlock
+        {
+            VerticalAlignment = LayoutVerticalAlignment.Center,
+            Foreground = new SolidColorBrush(Color.Parse("#8AB4F8")),
+            FontSize = 12,
+            FontWeight = FontWeight.SemiBold,
+            Margin = new Thickness(0, 0, 14, 0)
+        };
+
+        var menuDock = new DockPanel
+        {
+            Background = new SolidColorBrush(Color.Parse("#1F222A"))
+        };
+        DockPanel.SetDock(_activeLangBadge, Dock.Right);
+        menuDock.Children.Add(_activeLangBadge);
+        menuDock.Children.Add(mainMenu);
+
+        // --- PHOTOSHOP-STYLE LEFT SQUARE ICON TOOLBAR ---
+        _magicWandBtn = CreateSquareToolButton(
+            EditorIcons.MagicWand,
+            "Magic Wand — Click inside any bubble, caption, or thought cloud to trace contour & run OCR",
+            () => SetActiveTool(EditorTool.MagicWand));
+
+        _penToolBtn = CreateSquareToolButton(
+            EditorIcons.PenTool,
+            "Pen Tool — Click for sharp polygon corners, click & drag for Bézier curves (click first point or Enter to close)",
+            () => SetActiveTool(EditorTool.PenTool));
+
+        _selectToolBtn = CreateSquareToolButton(
+            EditorIcons.SelectArrow,
+            "Select Tool — Click an existing contour to select it",
+            () => SetActiveTool(EditorTool.Select));
+
+        _autoDetectBtn = CreateSquareToolButton(
+            EditorIcons.AutoDetect,
+            "Auto-Detect & Clean — Automatically detect all text bubbles on this page, run OCR, and clean",
+            async () => await AutoDetectCurrentPageAsync());
+
+        _toggleTextBtn = CreateSquareToggleButton(
+            EditorIcons.ToggleText,
+            "Hide / Show Dynamic Text — Quickly compare cleaned artwork against rendered text");
         _toggleTextBtn.IsCheckedChanged += (_, _) =>
         {
-            _toggleTextBtn.Content = _toggleTextBtn.IsChecked == true ? "Show Text" : "Hide Text";
+            UpdateToolButtonHighlights();
             RenderCurrentPage();
         };
 
-        var toolbar = new Border
+        _toggleBordersBtn = CreateSquareToggleButton(
+            EditorIcons.ToggleBorders,
+            "Hide / Show Contour Borders — Toggle animated marching-ants outlines");
+        _toggleBordersBtn.IsCheckedChanged += (_, _) =>
         {
-            Background = new SolidColorBrush(Color.Parse("#22252D")),
-            Padding = new Thickness(12, 8),
-            Child = new WrapPanel
+            UpdateToolButtonHighlights();
+            RenderCurrentPage();
+        };
+
+        var toolStrip = new Border
+        {
+            Width = 50,
+            Background = new SolidColorBrush(Color.Parse("#1F222A")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(6, 10),
+            Child = new StackPanel
             {
-                Orientation = Orientation.Horizontal,
-                ItemSpacing = 8,
-                LineSpacing = 6,
+                Spacing = 6,
+                HorizontalAlignment = HorizontalAlignment.Center,
                 Children =
                 {
-                    _importBtn,
-                    _openBtn,
-                    _saveBtn,
+                    _magicWandBtn,
+                    _penToolBtn,
+                    _selectToolBtn,
+                    new Separator { Margin = new Thickness(2, 4) },
                     _autoDetectBtn,
-                    new TextBlock { Text = "Tool:", VerticalAlignment = LayoutVerticalAlignment.Center, Foreground = Brushes.LightGray, Margin = new Thickness(8, 0, 0, 0) },
-                    _toolCombo,
-                    new TextBlock { Text = "Lang:", VerticalAlignment = LayoutVerticalAlignment.Center, Foreground = Brushes.LightGray, Margin = new Thickness(8, 0, 0, 0) },
-                    _languageCombo,
-                    _newLangBox,
-                    addLangBtn,
+                    new Separator { Margin = new Thickness(2, 4) },
                     _toggleTextBtn,
-                    _previewCheck
+                    _toggleBordersBtn
                 }
             }
         };
@@ -284,7 +335,7 @@ public sealed class EditorWindow : Window
         };
 
         _regionIdBox = new TextBox { PlaceholderText = "No region selected" };
-        _renameRegionIdBtn = new Button { Content = "Rename ID" };
+        _renameRegionIdBtn = new Button { Content = "Rename" };
         _renameRegionIdBtn.Click += (_, _) => RenameSelectedRegionId();
 
         _regionTypeCombo = new ComboBox { ItemsSource = Enum.GetValues<RegionType>(), HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -294,17 +345,8 @@ public sealed class EditorWindow : Window
             if (_regionTypeCombo.SelectedItem is RegionType rt)
             {
                 _selectedRegion.Type = rt;
-                RenderCurrentPage();
-            }
-        };
-
-        _regionStyleCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        _regionStyleCombo.SelectionChanged += (_, _) =>
-        {
-            if (_suppressUiEvents || _selectedRegion is null) return;
-            if (_regionStyleCombo.SelectedItem is string styleId)
-            {
-                _selectedRegion.StyleId = styleId;
+                ApplyTypePresetToRegion(_selectedRegion, clearFontOverride: true);
+                LoadSelectedRegionIntoInspector();
                 RenderCurrentPage();
             }
         };
@@ -320,7 +362,7 @@ public sealed class EditorWindow : Window
                 {
                     var embedded = ComicFontCatalog.EnsureBuiltInFontEmbedded(_package, choice.FontId);
                     resolvedFontId = embedded.Id;
-                    _statusText.Text = $"Embedded built-in comic font '{embedded.Family}' into .ciso package.";
+                    _statusText.Text = $"Embedded built-in font '{embedded.Family}' into .ciso package.";
                 }
 
                 var entry = GetOrCreateLocaleEntry(_selectedRegion.Id);
@@ -336,48 +378,29 @@ public sealed class EditorWindow : Window
         };
         _importFontBtn.Click += async (_, _) => await ImportCustomFontAsync();
 
-        _fontSizeSlider = new Slider
-        {
-            Minimum = 0,
-            Maximum = 200,
-            Value = 0,
-            VerticalAlignment = LayoutVerticalAlignment.Center
-        };
-        _fontSizeBox = new TextBox
-        {
-            Width = 58,
-            Text = "0",
-            VerticalAlignment = LayoutVerticalAlignment.Center
-        };
+        _fontSizeSlider = new Slider { Minimum = 0, Maximum = 200, Value = 0, VerticalAlignment = LayoutVerticalAlignment.Center };
+        _fontSizeBox = new TextBox { Width = 58, Text = "0", VerticalAlignment = LayoutVerticalAlignment.Center };
         _fontSizeSlider.PropertyChanged += (_, e) =>
         {
-            if (e.Property != RangeBase.ValueProperty || _suppressUiEvents || _selectedRegion is null)
-                return;
-
+            if (e.Property != RangeBase.ValueProperty || _suppressUiEvents || _selectedRegion is null) return;
             var rounded = Math.Round(_fontSizeSlider.Value);
             _suppressUiEvents = true;
-            try { _fontSizeBox.Text = rounded.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+            try { _fontSizeBox.Text = rounded.ToString(CultureInfo.InvariantCulture); }
             finally { _suppressUiEvents = false; }
 
-            var entry = GetOrCreateLocaleEntry(_selectedRegion.Id);
-            entry.FontSize = rounded > 0 ? rounded : null;
+            GetOrCreateLocaleEntry(_selectedRegion.Id).FontSize = rounded > 0 ? rounded : null;
             RenderCurrentPage();
         };
         _fontSizeBox.TextChanged += (_, _) =>
         {
-            if (_suppressUiEvents || _selectedRegion is null)
-                return;
-
-            if (!double.TryParse(_fontSizeBox.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var val))
-                return;
-
+            if (_suppressUiEvents || _selectedRegion is null) return;
+            if (!double.TryParse(_fontSizeBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var val)) return;
             val = Math.Max(0, val);
             _suppressUiEvents = true;
             try { _fontSizeSlider.Value = Math.Clamp(val, _fontSizeSlider.Minimum, _fontSizeSlider.Maximum); }
             finally { _suppressUiEvents = false; }
 
-            var entry = GetOrCreateLocaleEntry(_selectedRegion.Id);
-            entry.FontSize = val > 0 ? val : null;
+            GetOrCreateLocaleEntry(_selectedRegion.Id).FontSize = val > 0 ? val : null;
             RenderCurrentPage();
         };
 
@@ -387,27 +410,14 @@ public sealed class EditorWindow : Window
         fontSizeRow.Children.Add(_fontSizeBox);
         fontSizeRow.Children.Add(_fontSizeSlider);
 
-        _rotationSlider = new Slider
-        {
-            Minimum = -180,
-            Maximum = 180,
-            Value = 0,
-            VerticalAlignment = LayoutVerticalAlignment.Center
-        };
-        _rotationBox = new TextBox
-        {
-            Width = 58,
-            Text = "0",
-            VerticalAlignment = LayoutVerticalAlignment.Center
-        };
+        _rotationSlider = new Slider { Minimum = -180, Maximum = 180, Value = 0, VerticalAlignment = LayoutVerticalAlignment.Center };
+        _rotationBox = new TextBox { Width = 58, Text = "0", VerticalAlignment = LayoutVerticalAlignment.Center };
         _rotationSlider.PropertyChanged += (_, e) =>
         {
-            if (e.Property != RangeBase.ValueProperty || _suppressUiEvents || _selectedRegion is null)
-                return;
-
+            if (e.Property != RangeBase.ValueProperty || _suppressUiEvents || _selectedRegion is null) return;
             var rounded = Math.Round(_rotationSlider.Value);
             _suppressUiEvents = true;
-            try { _rotationBox.Text = rounded.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+            try { _rotationBox.Text = rounded.ToString(CultureInfo.InvariantCulture); }
             finally { _suppressUiEvents = false; }
 
             _selectedRegion.Rotation = rounded;
@@ -415,12 +425,8 @@ public sealed class EditorWindow : Window
         };
         _rotationBox.TextChanged += (_, _) =>
         {
-            if (_suppressUiEvents || _selectedRegion is null)
-                return;
-
-            if (!double.TryParse(_rotationBox.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var val))
-                return;
-
+            if (_suppressUiEvents || _selectedRegion is null) return;
+            if (!double.TryParse(_rotationBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var val)) return;
             val = Math.Clamp(val, -180, 180);
             _suppressUiEvents = true;
             try { _rotationSlider.Value = val; }
@@ -459,25 +465,13 @@ public sealed class EditorWindow : Window
             RenderCurrentPage();
         };
 
-        _ocrAndCleanBtn = new Button
-        {
-            Content = "OCR + Clean Bubble",
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
+        _ocrAndCleanBtn = new Button { Content = "OCR + Clean Bubble", HorizontalAlignment = HorizontalAlignment.Stretch };
         _ocrAndCleanBtn.Click += async (_, _) => await OcrAndCleanSelectedBubbleAsync();
 
-        _cleanBubbleBtn = new Button
-        {
-            Content = "Clean Bubble Only",
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
+        _cleanBubbleBtn = new Button { Content = "Clean Bubble Only", HorizontalAlignment = HorizontalAlignment.Stretch };
         _cleanBubbleBtn.Click += (_, _) => CleanSelectedBubble();
 
-        _deleteRegionBtn = new Button
-        {
-            Content = "Delete Region",
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
+        _deleteRegionBtn = new Button { Content = "Delete Region (Restore Art)", HorizontalAlignment = HorizontalAlignment.Stretch };
         _deleteRegionBtn.Click += (_, _) => DeleteSelectedRegion();
 
         var regionIdRow = new DockPanel { LastChildFill = true };
@@ -488,7 +482,7 @@ public sealed class EditorWindow : Window
 
         var inspectorStack = new StackPanel
         {
-            Spacing = 10,
+            Spacing = 9,
             Margin = new Thickness(12),
             Children =
             {
@@ -497,16 +491,14 @@ public sealed class EditorWindow : Window
                 new Separator(),
                 new TextBlock { Text = "CONTOUR / TEXT ID", FontSize = 11, Foreground = Brushes.Gray },
                 regionIdRow,
-                new TextBlock { Text = "Type", FontSize = 12, Foreground = Brushes.LightGray },
+                new TextBlock { Text = "Type (uses Font Preset)", FontSize = 12, Foreground = Brushes.LightGray },
                 _regionTypeCombo,
-                new TextBlock { Text = "Style", FontSize = 12, Foreground = Brushes.LightGray },
-                _regionStyleCombo,
-                new TextBlock { Text = "Font (embedded in .ciso)", FontSize = 12, Foreground = Brushes.LightGray },
+                new TextBlock { Text = "Font Override (embedded in .ciso)", FontSize = 12, Foreground = Brushes.LightGray },
                 _regionFontCombo,
                 _importFontBtn,
-                new TextBlock { Text = "Font Size (0 = style default)", FontSize = 12, Foreground = Brushes.LightGray },
+                new TextBlock { Text = "Font Size (0 = dynamic auto-fit)", FontSize = 12, Foreground = Brushes.LightGray },
                 fontSizeRow,
-                new TextBlock { Text = "Rotation (°)", FontSize = 12, Foreground = Brushes.LightGray },
+                new TextBlock { Text = "Text Rotation (°)", FontSize = 12, Foreground = Brushes.LightGray },
                 rotationRow,
                 _autoFitCheck,
                 new TextBlock { Text = "Localized Text", FontSize = 12, Foreground = Brushes.LightGray },
@@ -526,15 +518,8 @@ public sealed class EditorWindow : Window
             Child = new ScrollViewer { Content = inspectorStack }
         };
 
-        // --- STATUS BAR (BOTTOM-LEFT ZOOM SLIDER WITH 100% IN CENTER + STATUS + PROGRESS) ---
-        _zoomSlider = new Slider
-        {
-            Minimum = -100,
-            Maximum = 100,
-            Value = 0, // 0 = exact center = 100%
-            Width = 150,
-            VerticalAlignment = LayoutVerticalAlignment.Center
-        };
+        // --- BOTTOM STATUS BAR (ZOOM SLIDER 100% CENTERED + STATUS + PROGRESSBAR) ---
+        _zoomSlider = new Slider { Minimum = -100, Maximum = 100, Value = 0, Width = 150, VerticalAlignment = LayoutVerticalAlignment.Center };
         _zoomSlider.PropertyChanged += (_, e) =>
         {
             if (e.Property == RangeBase.ValueProperty)
@@ -544,14 +529,7 @@ public sealed class EditorWindow : Window
             }
         };
 
-        _zoomResetBtn = new Button
-        {
-            Content = "100%",
-            Padding = new Thickness(6, 2),
-            FontSize = 11,
-            MinWidth = 48,
-            VerticalAlignment = LayoutVerticalAlignment.Center
-        };
+        _zoomResetBtn = new Button { Content = "100%", Padding = new Thickness(6, 2), FontSize = 11, MinWidth = 48, VerticalAlignment = LayoutVerticalAlignment.Center };
         _zoomResetBtn.Click += (_, _) => _zoomSlider.Value = 0;
 
         var zoomPanel = new StackPanel
@@ -570,7 +548,7 @@ public sealed class EditorWindow : Window
 
         _statusText = new TextBlock
         {
-            Text = "Ready — Import a CBZ/CBR/PDF/Image or click inside a bubble (Ctrl+Wheel to zoom).",
+            Text = "Ready — File → Import (CBZ/CBR/PDF) or click inside a bubble with Magic Wand.",
             Foreground = Brushes.LightGray,
             FontSize = 12,
             VerticalAlignment = LayoutVerticalAlignment.Center
@@ -586,6 +564,7 @@ public sealed class EditorWindow : Window
             VerticalAlignment = LayoutVerticalAlignment.Center,
             Margin = new Thickness(12, 0, 0, 0)
         };
+
         var statusDock = new DockPanel();
         DockPanel.SetDock(zoomPanel, Dock.Left);
         DockPanel.SetDock(_progressBar, Dock.Right);
@@ -600,14 +579,17 @@ public sealed class EditorWindow : Window
             Child = statusDock
         };
 
+        // --- ROOT LAYOUT ---
         var root = new DockPanel();
-        DockPanel.SetDock(toolbar, Dock.Top);
+        DockPanel.SetDock(menuDock, Dock.Top);
         DockPanel.SetDock(statusBar, Dock.Bottom);
+        DockPanel.SetDock(toolStrip, Dock.Left);
         DockPanel.SetDock(leftPane, Dock.Left);
         DockPanel.SetDock(rightPane, Dock.Right);
 
-        root.Children.Add(toolbar);
+        root.Children.Add(menuDock);
         root.Children.Add(statusBar);
+        root.Children.Add(toolStrip);
         root.Children.Add(leftPane);
         root.Children.Add(rightPane);
         root.Children.Add(centerPane);
@@ -638,29 +620,304 @@ public sealed class EditorWindow : Window
             }
         };
 
-        if (!string.IsNullOrWhiteSpace(initialPath) && File.Exists(initialPath))
+        Opened += OnWindowOpenedAsync;
+        Closing += OnWindowClosing;
+
+        UpdateToolButtonHighlights();
+        LoadPackage(_package);
+    }
+
+    // --- LIFECYCLE: PENDING SESSION RESUME & CLOSE PROMPT ---
+
+    private async void OnWindowOpenedAsync(object? sender, EventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_initialCliPath) && File.Exists(_initialCliPath))
         {
-            if (initialPath.EndsWith(ComicConstants.FileExtension, StringComparison.OrdinalIgnoreCase))
+            if (_initialCliPath.EndsWith(ComicConstants.FileExtension, StringComparison.OrdinalIgnoreCase))
             {
-                using var r = ComicArchiveReader.Open(initialPath);
+                using var r = ComicArchiveReader.Open(_initialCliPath);
                 LoadPackage(r.ToPackage());
             }
             else
             {
-                LoadPackage(ComicImporter.ImportFromPath(initialPath));
+                await ImportPathsAsync([_initialCliPath]);
             }
+            return;
         }
-        else
+
+        if (!EditorSessionManager.HasPendingSession())
+            return;
+
+        var peek = EditorSessionManager.PeekPendingSessionState();
+        if (peek is null)
+            return;
+
+        var shouldResume = await EditorDialogs.ShowResumePendingDialogAsync(this, peek);
+        if (!shouldResume)
         {
-            LoadPackage(_package);
+            EditorSessionManager.ClearSession();
+            StartNewProject();
+            _statusText.Text = "Pending project discarded. Started a fresh project.";
+            return;
+        }
+
+        SetBusy(true, "Restoring pending project...", indeterminate: true);
+        try
+        {
+            var loaded = await Task.Run(() => EditorSessionManager.LoadSession());
+            RestoreLoadedSession(loaded);
+            _statusText.Text = $"Resumed '{loaded.Package.Manifest.Metadata.Title}' at page {_currentPageIndex + 1}.";
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = $"Could not restore pending session: {ex.Message}";
+        }
+        finally
+        {
+            SetBusy(false);
         }
     }
 
-    private void LoadPackage(ComicPackage package)
+    private async void OnWindowClosing(object? sender, WindowClosingEventArgs e)
+    {
+        if (_allowClose)
+            return;
+
+        e.Cancel = true;
+        var decision = await EditorDialogs.ShowCloseDecisionDialogAsync(this, _package.Manifest.Metadata.Title);
+
+        if (decision == CloseDecision.Cancel)
+            return;
+
+        if (decision == CloseDecision.DiscardAndExit)
+        {
+            EditorSessionManager.ClearSession();
+            _allowClose = true;
+            Close();
+            return;
+        }
+
+        if (decision == CloseDecision.KeepPending)
+        {
+            SetBusy(true, "Saving pending project...", indeterminate: true);
+            try
+            {
+                var state = BuildSessionState();
+                await Task.Run(() => EditorSessionManager.SaveSession(_package, _originalPages, state));
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+
+            _allowClose = true;
+            Close();
+        }
+    }
+
+    private EditorSessionState BuildSessionState() => new()
+    {
+        Title = _package.Manifest.Metadata.Title,
+        CurrentPageIndex = _currentPageIndex,
+        CurrentLanguage = _currentLanguage,
+        SelectedRegionId = _selectedRegion?.Id,
+        ZoomSliderValue = _zoomSlider.Value,
+        CleanedRegionIds = _cleanedRegionIds.ToList(),
+        TypeFontPresets = _typeFontPresets.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+    };
+
+    private void RestoreLoadedSession(LoadedSession loaded)
+    {
+        _typeFontPresets = EditorSessionManager.CreateDefaultTypeFontPresets();
+        foreach (var (key, fontId) in loaded.State.TypeFontPresets)
+        {
+            if (Enum.TryParse<RegionType>(key, ignoreCase: true, out var rt))
+                _typeFontPresets[rt] = fontId;
+        }
+
+        _cleanedRegionIds = new HashSet<string>(loaded.State.CleanedRegionIds, StringComparer.OrdinalIgnoreCase);
+        LoadPackage(loaded.Package, loaded.OriginalPages, preserveCleanedSet: true);
+
+        _currentLanguage = string.IsNullOrWhiteSpace(loaded.State.CurrentLanguage)
+            ? _package.Manifest.Metadata.DefaultLanguage
+            : loaded.State.CurrentLanguage;
+
+        _currentPageIndex = Math.Clamp(loaded.State.CurrentPageIndex, 0, Math.Max(0, _package.Manifest.Pages.Count - 1));
+
+        _suppressUiEvents = true;
+        try
+        {
+            _pagesList.SelectedIndex = _currentPageIndex;
+            _zoomSlider.Value = Math.Clamp(loaded.State.ZoomSliderValue, _zoomSlider.Minimum, _zoomSlider.Maximum);
+            RebuildLanguageMenu();
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+
+        var pageLayout = GetOrCreateCurrentPageLayout();
+        _selectedRegion = string.IsNullOrWhiteSpace(loaded.State.SelectedRegionId)
+            ? null
+            : pageLayout?.Regions.FirstOrDefault(r => string.Equals(r.Id, loaded.State.SelectedRegionId, StringComparison.OrdinalIgnoreCase));
+
+        LoadSelectedRegionIntoInspector();
+        RenderCurrentPage();
+    }
+
+    // --- TOOLBAR & MENU HELPERS ---
+
+    private static Button CreateSquareToolButton(string iconData, string tooltip, Action onClick)
+    {
+        var btn = new Button
+        {
+            Width = 36,
+            Height = 36,
+            Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = LayoutVerticalAlignment.Center,
+            CornerRadius = new CornerRadius(6),
+            Background = IdleToolBrush,
+            Content = EditorIcons.Create(iconData, 18)
+        };
+        ToolTip.SetTip(btn, tooltip);
+        btn.Click += (_, _) => onClick();
+        return btn;
+    }
+
+    private static ToggleButton CreateSquareToggleButton(string iconData, string tooltip)
+    {
+        var btn = new ToggleButton
+        {
+            Width = 36,
+            Height = 36,
+            Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = LayoutVerticalAlignment.Center,
+            CornerRadius = new CornerRadius(6),
+            Background = IdleToolBrush,
+            Content = EditorIcons.Create(iconData, 18)
+        };
+        ToolTip.SetTip(btn, tooltip);
+        return btn;
+    }
+
+    private void SetActiveTool(EditorTool tool)
+    {
+        _currentTool = tool;
+        ClearPenPath();
+        UpdateToolButtonHighlights();
+        _statusText.Text = tool switch
+        {
+            EditorTool.MagicWand => "Magic Wand: click inside any bubble, caption, or thought cloud to trace contour & OCR.",
+            EditorTool.PenTool => "Pen Tool: click = polygon corner | click + drag = Bézier curve | click first point or Enter to close | Esc to cancel.",
+            _ => "Select: click a contour to select it, or click its red ✕ to delete and restore artwork."
+        };
+    }
+
+    private void UpdateToolButtonHighlights()
+    {
+        _magicWandBtn.Background = _currentTool == EditorTool.MagicWand ? ActiveToolBrush : IdleToolBrush;
+        _penToolBtn.Background = _currentTool == EditorTool.PenTool ? ActiveToolBrush : IdleToolBrush;
+        _selectToolBtn.Background = _currentTool == EditorTool.Select ? ActiveToolBrush : IdleToolBrush;
+        _toggleTextBtn.Background = _toggleTextBtn.IsChecked == true ? ActiveToolBrush : IdleToolBrush;
+        _toggleBordersBtn.Background = _toggleBordersBtn.IsChecked == true ? ActiveToolBrush : IdleToolBrush;
+    }
+
+    private void RebuildLanguageMenu()
+    {
+        _languageMenu.Items.Clear();
+
+        foreach (var lang in _package.Manifest.Languages)
+        {
+            var isCurrent = string.Equals(lang.Code, _currentLanguage, StringComparison.OrdinalIgnoreCase);
+            var item = new MenuItem { Header = isCurrent ? $"✓ {lang.Name} ({lang.Code})" : $"   {lang.Name} ({lang.Code})" };
+            var code = lang.Code;
+            item.Click += (_, _) => SwitchLanguage(code);
+            _languageMenu.Items.Add(item);
+        }
+
+        _languageMenu.Items.Add(new Separator());
+
+        var addCustomItem = new MenuItem { Header = "+ Add Language..." };
+        addCustomItem.Click += async (_, _) =>
+        {
+            var added = await EditorDialogs.ShowAddLanguageDialogAsync(this);
+            if (added.HasValue)
+                AddLanguage(added.Value.Code, added.Value.Name);
+        };
+        _languageMenu.Items.Add(addCustomItem);
+
+        var quickMenu = new MenuItem { Header = "Quick Add Language" };
+        foreach (var (code, name) in new[] { ("it", "Italiano"), ("en", "English"), ("es", "Español"), ("fr", "Français"), ("de", "Deutsch"), ("ja", "日本語") })
+        {
+            var qItem = new MenuItem { Header = $"{name} ({code})" };
+            qItem.Click += (_, _) => AddLanguage(code, name);
+            quickMenu.Items.Add(qItem);
+        }
+        _languageMenu.Items.Add(quickMenu);
+
+        _languageMenu.Items.Add(new Separator());
+
+        var importFontItem = new MenuItem { Header = "Import Custom Font (.ttf / .otf)..." };
+        importFontItem.Click += async (_, _) => await ImportCustomFontAsync();
+        _languageMenu.Items.Add(importFontItem);
+
+        var activeEntry = _package.Manifest.Languages.FirstOrDefault(
+            l => string.Equals(l.Code, _currentLanguage, StringComparison.OrdinalIgnoreCase));
+        _activeLangBadge.Text = activeEntry is not null
+            ? $"Lang: {activeEntry.Name} ({activeEntry.Code})"
+            : $"Lang: {_currentLanguage}";
+    }
+
+    private void SwitchLanguage(string code)
+    {
+        _currentLanguage = code;
+        RebuildLanguageMenu();
+        LoadSelectedRegionIntoInspector();
+        RenderCurrentPage();
+    }
+
+    private async Task OpenPresetsDialogAsync()
+    {
+        var saved = await EditorDialogs.ShowPresetsDialogAsync(this, _package, _typeFontPresets);
+        if (!saved)
+            return;
+
+        SyncAllTypePresetStyles();
+        RefreshFontCombo();
+        RenderCurrentPage();
+        _statusText.Text = "Updated RegionType font presets (font sizes remain dynamic per contour).";
+    }
+
+    private void StartNewProject()
+    {
+        _cleanedRegionIds.Clear();
+        ClearPenPath();
+        LoadPackage(CreateBlankPackage());
+        _statusText.Text = "Started a new project.";
+    }
+
+    // --- PACKAGE LOADING & PRESET STYLES ---
+
+    private void LoadPackage(
+        ComicPackage package,
+        Dictionary<string, byte[]>? originals = null,
+        bool preserveCleanedSet = false)
     {
         _package = package;
+        _originalPages = originals is not null
+            ? new Dictionary<string, byte[]>(originals, StringComparer.OrdinalIgnoreCase)
+            : package.Pages.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray(), StringComparer.OrdinalIgnoreCase);
+
+        if (!preserveCleanedSet)
+            _cleanedRegionIds.Clear();
+
         _currentPageIndex = 0;
         _selectedRegion = null;
+        _currentLanguage = package.Manifest.Metadata.DefaultLanguage;
+
+        SyncAllTypePresetStyles();
 
         _suppressUiEvents = true;
         try
@@ -670,8 +927,7 @@ public sealed class EditorWindow : Window
             if (_package.Manifest.Pages.Count > 0)
                 _pagesList.SelectedIndex = 0;
 
-            RefreshLanguageCombo();
-            _regionStyleCombo.ItemsSource = _package.Layout.Styles.Select(s => s.Id).ToList();
+            RebuildLanguageMenu();
             RefreshFontCombo();
         }
         finally
@@ -683,21 +939,97 @@ public sealed class EditorWindow : Window
         RenderCurrentPage();
     }
 
-    private void RefreshLanguageCombo()
+    private void SyncAllTypePresetStyles()
     {
-        _languageCombo.ItemsSource = null;
-        _languageCombo.ItemsSource = _package.Manifest.Languages.ToList();
-        _languageCombo.DisplayMemberBinding = new Avalonia.Data.Binding(nameof(LanguageEntry.Name));
-
-        var current = _package.Manifest.Languages.FirstOrDefault(
-                          l => string.Equals(l.Code, _currentLanguage, StringComparison.OrdinalIgnoreCase))
-                      ?? _package.Manifest.Languages.FirstOrDefault();
-
-        _languageCombo.SelectedItem = current;
-        _currentLanguage = current?.Code ?? "it";
+        foreach (var rt in Enum.GetValues<RegionType>())
+            EnsureStyleForRegionType(rt);
     }
 
-    private void AddLanguage(string? rawCode)
+    private string EnsureStyleForRegionType(RegionType type)
+    {
+        var styleId = type.ToString().ToLowerInvariant();
+        var presetFontId = _typeFontPresets.TryGetValue(type, out var id) ? id : "comic-neue";
+
+        // Embed built-in font automatically if it belongs to the built-in catalog
+        if (ComicFontCatalog.BuiltInFonts.Any(b => string.Equals(b.Id, presetFontId, StringComparison.OrdinalIgnoreCase)))
+            ComicFontCatalog.EnsureBuiltInFontEmbedded(_package, presetFontId);
+
+        var avgHeight = _package.Manifest.Pages.Count > 0
+            ? _package.Manifest.Pages.Average(p => (double)p.Height)
+            : 1400.0;
+        var scale = Math.Clamp(avgHeight / 1400.0, 0.75, 4.0);
+
+        var existing = _package.Layout.Styles.FirstOrDefault(s => string.Equals(s.Id, styleId, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            existing.FontId = presetFontId;
+            return existing.Id;
+        }
+
+        var style = type switch
+        {
+            RegionType.Sfx => new TextStyle
+            {
+                Id = styleId,
+                FontId = presetFontId,
+                FontSize = Math.Round(72 * scale),
+                Color = "#FF2200",
+                StrokeColor = "#FFFFFF",
+                StrokeWidth = Math.Round(6 * scale, 1),
+                Bold = true,
+                Uppercase = true
+            },
+            RegionType.Shout => new TextStyle
+            {
+                Id = styleId,
+                FontId = presetFontId,
+                FontSize = Math.Round(40 * scale),
+                Color = "#111111",
+                Bold = true,
+                Uppercase = true
+            },
+            RegionType.Caption => new TextStyle
+            {
+                Id = styleId,
+                FontId = presetFontId,
+                FontSize = Math.Round(28 * scale),
+                Color = "#111111",
+                Italic = true
+            },
+            RegionType.Thought => new TextStyle
+            {
+                Id = styleId,
+                FontId = presetFontId,
+                FontSize = Math.Round(30 * scale),
+                Color = "#1A1A22",
+                Italic = true
+            },
+            _ => new TextStyle
+            {
+                Id = styleId,
+                FontId = presetFontId,
+                FontSize = Math.Round(32 * scale),
+                Color = "#111111",
+                Uppercase = true
+            }
+        };
+
+        _package.Layout.Styles.Add(style);
+        return style.Id;
+    }
+
+    private void ApplyTypePresetToRegion(TextRegion region, bool clearFontOverride)
+    {
+        region.StyleId = EnsureStyleForRegionType(region.Type);
+        if (clearFontOverride)
+        {
+            var entry = FindLocaleEntry(region.Id);
+            if (entry is not null)
+                entry.FontId = null;
+        }
+    }
+
+    private void AddLanguage(string? rawCode, string? displayName = null)
     {
         var code = (rawCode ?? string.Empty).Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(code))
@@ -705,20 +1037,22 @@ public sealed class EditorWindow : Window
 
         if (_package.Manifest.Languages.Any(l => string.Equals(l.Code, code, StringComparison.OrdinalIgnoreCase)))
         {
-            _statusText.Text = $"Language '{code}' already exists.";
+            SwitchLanguage(code);
             return;
         }
 
-        var name = code switch
-        {
-            "it" => "Italiano",
-            "en" => "English",
-            "es" => "Español",
-            "fr" => "Français",
-            "de" => "Deutsch",
-            "ja" => "日本語",
-            _ => code.ToUpperInvariant()
-        };
+        var name = !string.IsNullOrWhiteSpace(displayName)
+            ? displayName.Trim()
+            : code switch
+            {
+                "it" => "Italiano",
+                "en" => "English",
+                "es" => "Español",
+                "fr" => "Français",
+                "de" => "Deutsch",
+                "ja" => "日本語",
+                _ => code.ToUpperInvariant()
+            };
 
         _package.Manifest.Languages.Add(new LanguageEntry
         {
@@ -728,23 +1062,39 @@ public sealed class EditorWindow : Window
         });
         _package.Locales[code] = new ComicLocale { Language = code };
 
-        _currentLanguage = code;
-        _newLangBox.Text = string.Empty;
-
-        _suppressUiEvents = true;
-        try { RefreshLanguageCombo(); }
-        finally { _suppressUiEvents = false; }
-
-        LoadSelectedRegionIntoInspector();
-        RenderCurrentPage();
+        SwitchLanguage(code);
         _statusText.Text = $"Added language '{name}' ({code}).";
     }
+
+    // --- NON-DESTRUCTIVE PAGE ARTWORK REBUILD ---
+
+    private void RebuildPageArtwork(string pageId)
+    {
+        var page = _package.Manifest.Pages.FirstOrDefault(p => string.Equals(p.Id, pageId, StringComparison.OrdinalIgnoreCase));
+        if (page is null || !_originalPages.TryGetValue(page.File, out var originalBytes))
+            return;
+
+        var pageLayout = _package.Layout.Pages.FirstOrDefault(p => string.Equals(p.PageId, pageId, StringComparison.OrdinalIgnoreCase));
+        var currentBytes = originalBytes.ToArray();
+
+        if (pageLayout is not null)
+        {
+            foreach (var region in pageLayout.Regions)
+            {
+                if (_cleanedRegionIds.Contains(region.Id))
+                    currentBytes = _bubbleCleaner.CleanRegion(currentBytes, region.Shape);
+            }
+        }
+
+        _package.Pages[page.File] = currentBytes;
+    }
+
+    // --- CANVAS INTERACTION (RED X, MAGIC WAND, PEN TOOL, SELECT) ---
 
     private async void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         var controlPos = e.GetPosition(_canvasImage);
 
-        // Red "✕" delete button at top-right of selected contour works in ANY tool mode
         if (_regionOverlay.HitTestDeleteButton(e.GetPosition(_regionOverlay)))
         {
             DeleteSelectedRegion();
@@ -769,15 +1119,7 @@ public sealed class EditorWindow : Window
 
         if (_currentTool == EditorTool.PenTool)
         {
-            // Click near first point (with >= 3 points) closes the polygon/Bézier path
-            if (_penAnchors.Count >= 3 && IsNearFirstPenAnchor(controlPos))
-            {
-                CommitPenPath();
-                return;
-            }
-
-            // Double-click also closes the path if >= 3 points
-            if (e.ClickCount >= 2 && _penAnchors.Count >= 3)
+            if (_penAnchors.Count >= 3 && (IsNearFirstPenAnchor(controlPos) || e.ClickCount >= 2))
             {
                 CommitPenPath();
                 return;
@@ -786,7 +1128,7 @@ public sealed class EditorWindow : Window
             _penAnchors.Add(new PenAnchor(pt));
             _isDraggingPenHandle = true;
             SyncPenOverlay();
-            _statusText.Text = $"PenTool: {_penAnchors.Count} point(s) — click to add corner, drag for Bézier curve, click first point or Enter to close.";
+            _statusText.Text = $"Pen Tool: {_penAnchors.Count} point(s) — click for corner, drag for Bézier, click first point or Enter to close.";
         }
     }
 
@@ -796,7 +1138,7 @@ public sealed class EditorWindow : Window
             return;
 
         var page = _package.Manifest.Pages[_currentPageIndex];
-        if (!_package.Pages.TryGetValue(page.File, out var pageBytes))
+        if (!_originalPages.TryGetValue(page.File, out var originalBytes))
             return;
 
         var pageLayout = GetOrCreateCurrentPageLayout();
@@ -804,22 +1146,22 @@ public sealed class EditorWindow : Window
             return;
 
         var lang = _currentLanguage;
-        SetBusy(true, "Tracing bubble contour & running OCR...", indeterminate: true);
+        SetBusy(true, "Magic Wand: tracing contour & running OCR...", indeterminate: true);
         try
         {
             var (detected, recognizedText) = await Task.Run(() =>
             {
-                var bubble = _pointSegmenter.SegmentAtPoint(pageBytes, clickPoint);
+                var bubble = _pointSegmenter.SegmentAtPoint(originalBytes, clickPoint);
                 if (bubble is null)
                     return ((DetectedBubble?)null, string.Empty);
 
-                var ocrText = _ocrProvider.RecognizeText(pageBytes, bubble.Shape, lang);
+                var ocrText = _ocrProvider.RecognizeText(originalBytes, bubble.Shape, lang);
                 return (bubble, ocrText);
             });
 
             if (detected is null)
             {
-                _statusText.Text = "Could not find an enclosed bubble at that click point. Try clicking inside a bubble or use DrawRect/DrawCloud.";
+                _statusText.Text = "No enclosed bubble found at that point. Try clicking inside a bubble or switch to Pen Tool.";
                 return;
             }
 
@@ -828,7 +1170,7 @@ public sealed class EditorWindow : Window
             {
                 Id = regionId,
                 Type = detected.SuggestedType,
-                StyleId = detected.SuggestedType == RegionType.Caption ? "caption" : (_package.Layout.Styles.FirstOrDefault()?.Id ?? "dialogue"),
+                StyleId = EnsureStyleForRegionType(detected.SuggestedType),
                 ZIndex = pageLayout.Regions.Count + 1,
                 AutoFit = true,
                 Shape = detected.Shape,
@@ -836,6 +1178,9 @@ public sealed class EditorWindow : Window
             };
 
             pageLayout.Regions.Add(region);
+            _cleanedRegionIds.Add(region.Id);
+            await Task.Run(() => RebuildPageArtwork(page.Id));
+
             if (!string.IsNullOrWhiteSpace(recognizedText))
                 SetRegionText(region.Id, recognizedText);
 
@@ -843,8 +1188,8 @@ public sealed class EditorWindow : Window
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
             _statusText.Text = string.IsNullOrWhiteSpace(recognizedText)
-                ? $"Smart-traced '{region.Id}'. Click 'Clean Bubble Only' to erase original text."
-                : $"Smart-traced '{region.Id}' + OCR loaded! Click 'Clean Bubble Only' to erase original ink.";
+                ? $"Magic Wand created & cleaned '{region.Id}' (click red ✕ to undo & restore art)."
+                : $"Magic Wand created '{region.Id}' + OCR loaded & cleaned (click red ✕ to undo & restore art).";
         }
         finally
         {
@@ -866,7 +1211,7 @@ public sealed class EditorWindow : Window
             var last = _penAnchors[^1];
             var dx = current.X - last.Position.X;
             var dy = current.Y - last.Position.Y;
-            if (dx * dx + dy * dy > 16) // Small deadzone so a normal click stays a crisp polygon corner
+            if (dx * dx + dy * dy > 16)
             {
                 last.HandleOut = current;
                 last.HandleIn = new Point2D(last.Position.X - dx, last.Position.Y - dy);
@@ -907,7 +1252,7 @@ public sealed class EditorWindow : Window
         return (dx * dx + dy * dy) <= 14.0 * 14.0;
     }
 
-    private void CommitPenPath()
+    private async void CommitPenPath()
     {
         var pageLayout = GetOrCreateCurrentPageLayout();
         if (pageLayout is null || _penAnchors.Count < 3)
@@ -924,7 +1269,7 @@ public sealed class EditorWindow : Window
         {
             Id = regionId,
             Type = RegionType.Speech,
-            StyleId = _package.Layout.Styles.FirstOrDefault()?.Id ?? "dialogue",
+            StyleId = EnsureStyleForRegionType(RegionType.Speech),
             ZIndex = pageLayout.Regions.Count + 1,
             AutoFit = true,
             Shape = shape,
@@ -933,10 +1278,32 @@ public sealed class EditorWindow : Window
 
         pageLayout.Regions.Add(region);
         _selectedRegion = region;
+
+        // Run OCR on original artwork & clean non-destructively (red ✕ restores original!)
+        var page = _package.Manifest.Pages[_currentPageIndex];
+        if (_originalPages.TryGetValue(page.File, out var originalBytes))
+        {
+            var lang = _currentLanguage;
+            SetBusy(true, $"Running OCR & cleaning '{region.Id}'...", indeterminate: true);
+            try
+            {
+                var recognized = await Task.Run(() => _ocrProvider.RecognizeText(originalBytes, region.Shape, lang));
+                if (!string.IsNullOrWhiteSpace(recognized))
+                    SetRegionText(region.Id, recognized);
+
+                _cleanedRegionIds.Add(region.Id);
+                await Task.Run(() => RebuildPageArtwork(page.Id));
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
         LoadSelectedRegionIntoInspector();
         RenderCurrentPage();
         _regionTextBox.Focus();
-        _statusText.Text = $"Created manual contour '{region.Id}'. Click 'OCR + Clean Bubble' or type dialogue.";
+        _statusText.Text = $"Created contour '{region.Id}' + cleaned (click red ✕ to delete & restore original art).";
     }
 
     private void ClearPenPath()
@@ -969,13 +1336,15 @@ public sealed class EditorWindow : Window
         RenderCurrentPage();
     }
 
+    // --- CLEANING, AUTO-DETECT, AND NON-DESTRUCTIVE DELETE ---
+
     private async Task OcrAndCleanSelectedBubbleAsync()
     {
         if (_selectedRegion is null || _currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
             return;
 
         var page = _package.Manifest.Pages[_currentPageIndex];
-        if (!_package.Pages.TryGetValue(page.File, out var bytes))
+        if (!_originalPages.TryGetValue(page.File, out var originalBytes))
             return;
 
         var region = _selectedRegion;
@@ -983,21 +1352,17 @@ public sealed class EditorWindow : Window
         SetBusy(true, $"Running OCR & cleaning '{region.Id}'...", indeterminate: true);
         try
         {
-            var (text, cleanedBytes) = await Task.Run(() =>
-            {
-                var recognized = _ocrProvider.RecognizeText(bytes, region.Shape, lang);
-                var cleaned = _bubbleCleaner.CleanRegion(bytes, region.Shape);
-                return (recognized, cleaned);
-            });
+            var text = await Task.Run(() => _ocrProvider.RecognizeText(originalBytes, region.Shape, lang));
+            _cleanedRegionIds.Add(region.Id);
+            await Task.Run(() => RebuildPageArtwork(page.Id));
 
-            _package.Pages[page.File] = cleanedBytes;
             if (!string.IsNullOrWhiteSpace(text))
                 SetRegionText(region.Id, text);
 
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
             _statusText.Text = string.IsNullOrWhiteSpace(text)
-                ? $"Cleaned '{region.Id}' (OCR found no text — type manually)."
+                ? $"Cleaned '{region.Id}' (OCR found no text)."
                 : $"OCR extracted text & cleaned '{region.Id}'.";
         }
         finally
@@ -1012,12 +1377,10 @@ public sealed class EditorWindow : Window
             return;
 
         var page = _package.Manifest.Pages[_currentPageIndex];
-        if (!_package.Pages.TryGetValue(page.File, out var bytes))
-            return;
-
-        _package.Pages[page.File] = _bubbleCleaner.CleanRegion(bytes, _selectedRegion.Shape);
+        _cleanedRegionIds.Add(_selectedRegion.Id);
+        RebuildPageArtwork(page.Id);
         RenderCurrentPage();
-        _statusText.Text = $"Cleaned original artwork inside '{_selectedRegion.Id}'.";
+        _statusText.Text = $"Cleaned '{_selectedRegion.Id}' (deleting this contour will restore original artwork).";
     }
 
     private async Task AutoDetectCurrentPageAsync()
@@ -1026,40 +1389,59 @@ public sealed class EditorWindow : Window
             return;
 
         var page = _package.Manifest.Pages[_currentPageIndex];
-        SetBusy(true, $"Analyzing & cleaning {page.Id}...", indeterminate: true);
+        if (!_originalPages.TryGetValue(page.File, out var originalBytes))
+            return;
+
+        var pageLayout = GetOrCreateCurrentPageLayout();
+        if (pageLayout is null)
+            return;
+
+        var lang = _currentLanguage;
+        SetBusy(true, $"Auto-detecting bubbles & running OCR on {page.Id}...", indeterminate: true);
         try
         {
-            var result = await Task.Run(() => _aiPipeline.AnalyzePage(_package, page.Id, new ComicAnalysisOptions
+            var detector = new HeuristicBubbleDetector();
+            var results = await Task.Run(() =>
             {
-                TargetLanguage = _currentLanguage,
-                CleanArtwork = true,
-                RunOcr = true
-            }));
+                var bubbles = detector.DetectBubbles(originalBytes);
+                return bubbles.Select(b => (Bubble: b, Text: _ocrProvider.RecognizeText(originalBytes, b.Shape, lang))).ToList();
+            });
 
-            var pageLayout = GetOrCreateCurrentPageLayout();
-            _selectedRegion = pageLayout?.Regions.LastOrDefault();
+            var textCount = 0;
+            foreach (var (bubble, text) in results)
+            {
+                var regionId = GenerateUniqueRegionId(pageLayout);
+                var region = new TextRegion
+                {
+                    Id = regionId,
+                    Type = bubble.SuggestedType,
+                    StyleId = EnsureStyleForRegionType(bubble.SuggestedType),
+                    ZIndex = pageLayout.Regions.Count + 1,
+                    AutoFit = true,
+                    Shape = bubble.Shape,
+                    Padding = new RegionPadding(10, 14, 10, 14)
+                };
+
+                pageLayout.Regions.Add(region);
+                _cleanedRegionIds.Add(region.Id);
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    SetRegionText(region.Id, text);
+                    textCount++;
+                }
+            }
+
+            await Task.Run(() => RebuildPageArtwork(page.Id));
+
+            _selectedRegion = pageLayout.Regions.LastOrDefault();
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
-            _statusText.Text = $"Auto-detected {result.RegionsDetected} bubble(s), OCR read {result.TextsRecognized} text(s), cleaned {result.RegionsCleaned} on {page.Id}.";
+            _statusText.Text = $"Auto-detected {results.Count} bubble(s), OCR read {textCount} text(s). Delete any wrong contour with red ✕ to restore original art.";
         }
         finally
         {
             SetBusy(false);
         }
-    }
-
-    private void SetBusy(bool isBusy, string? message = null, double? percent = null, bool indeterminate = false)
-    {
-        _importBtn.IsEnabled = !isBusy;
-        _openBtn.IsEnabled = !isBusy;
-        _saveBtn.IsEnabled = !isBusy;
-        _autoDetectBtn.IsEnabled = !isBusy;
-        _progressBar.IsVisible = isBusy;
-        _progressBar.IsIndeterminate = isBusy && indeterminate;
-        if (percent.HasValue)
-            _progressBar.Value = Math.Clamp(percent.Value, 0, 100);
-        if (!string.IsNullOrWhiteSpace(message))
-            _statusText.Text = message;
     }
 
     private void DeleteSelectedRegion()
@@ -1070,14 +1452,21 @@ public sealed class EditorWindow : Window
 
         var id = _selectedRegion.Id;
         pageLayout.Regions.Remove(_selectedRegion);
+        _cleanedRegionIds.Remove(id);
+
         foreach (var locale in _package.Locales.Values)
             locale.Entries.RemoveAll(e => string.Equals(e.RegionId, id, StringComparison.OrdinalIgnoreCase));
+
+        // Non-destructively restore the original uncleaned artwork underneath the deleted contour!
+        RebuildPageArtwork(pageLayout.PageId);
 
         _selectedRegion = null;
         LoadSelectedRegionIntoInspector();
         RenderCurrentPage();
-        _statusText.Text = $"Deleted region '{id}'.";
+        _statusText.Text = $"Deleted '{id}' and restored original artwork underneath.";
     }
+
+    // --- INSPECTOR & REGION LIST SYNC ---
 
     private void LoadSelectedRegionIntoInspector()
     {
@@ -1090,7 +1479,6 @@ public sealed class EditorWindow : Window
             _regionIdBox.IsEnabled = hasRegion;
             _renameRegionIdBtn.IsEnabled = hasRegion;
             _regionTypeCombo.IsEnabled = hasRegion;
-            _regionStyleCombo.IsEnabled = hasRegion;
             _regionFontCombo.IsEnabled = hasRegion;
             _fontSizeSlider.IsEnabled = hasRegion;
             _fontSizeBox.IsEnabled = hasRegion;
@@ -1115,16 +1503,15 @@ public sealed class EditorWindow : Window
 
             _regionIdBox.Text = _selectedRegion.Id;
             _regionTypeCombo.SelectedItem = _selectedRegion.Type;
-            _regionStyleCombo.SelectedItem = _selectedRegion.StyleId;
             _rotationSlider.Value = Math.Clamp(_selectedRegion.Rotation, -180, 180);
-            _rotationBox.Text = Math.Round(_selectedRegion.Rotation).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _rotationBox.Text = Math.Round(_selectedRegion.Rotation).ToString(CultureInfo.InvariantCulture);
             _autoFitCheck.IsChecked = _selectedRegion.AutoFit;
 
             var entry = FindLocaleEntry(_selectedRegion.Id);
             _regionTextBox.Text = entry?.Content ?? string.Empty;
             var fontSizeVal = entry?.FontSize ?? 0;
             _fontSizeSlider.Value = Math.Clamp(fontSizeVal, _fontSizeSlider.Minimum, _fontSizeSlider.Maximum);
-            _fontSizeBox.Text = Math.Round(fontSizeVal).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _fontSizeBox.Text = Math.Round(fontSizeVal).ToString(CultureInfo.InvariantCulture);
 
             if (_regionFontCombo.ItemsSource is IEnumerable<FontChoice> choices)
             {
@@ -1155,8 +1542,8 @@ public sealed class EditorWindow : Window
             var items = pageLayout.Regions.Select(r =>
             {
                 var txt = FindLocaleEntry(r.Id)?.Content ?? string.Empty;
-                var preview = txt.Length > 22 ? txt[..22] + "…" : txt;
-                return string.IsNullOrWhiteSpace(preview) ? $"{r.Id}" : $"{r.Id}: {preview}";
+                var preview = txt.Length > 20 ? txt[..20] + "…" : txt;
+                return string.IsNullOrWhiteSpace(preview) ? r.Id : $"{r.Id}: {preview}";
             }).ToList();
 
             _regionsList.ItemsSource = items;
@@ -1187,12 +1574,15 @@ public sealed class EditorWindow : Window
 
         if (duplicate)
         {
-            _statusText.Text = $"Region ID '{newId}' already exists. Choose a unique ID.";
+            _statusText.Text = $"Region ID '{newId}' already exists.";
             _regionIdBox.Text = oldId;
             return;
         }
 
         _selectedRegion.Id = newId;
+        if (_cleanedRegionIds.Remove(oldId))
+            _cleanedRegionIds.Add(newId);
+
         foreach (var locale in _package.Locales.Values)
         {
             foreach (var entry in locale.Entries)
@@ -1226,11 +1616,7 @@ public sealed class EditorWindow : Window
 
     private void RefreshFontCombo()
     {
-        var choices = new List<FontChoice>
-        {
-            new(null, "(Style default)", IsBuiltIn: false)
-        };
-
+        var choices = new List<FontChoice> { new(null, "(Type preset font)", IsBuiltIn: false) };
         var builtInIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var builtIn in ComicFontCatalog.BuiltInFonts)
         {
@@ -1277,10 +1663,7 @@ public sealed class EditorWindow : Window
             {
                 RefreshFontCombo();
                 if (_selectedRegion is not null)
-                {
-                    var localeEntry = GetOrCreateLocaleEntry(_selectedRegion.Id);
-                    localeEntry.FontId = entry.Id;
-                }
+                    GetOrCreateLocaleEntry(_selectedRegion.Id).FontId = entry.Id;
             }
             finally
             {
@@ -1289,7 +1672,7 @@ public sealed class EditorWindow : Window
 
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
-            _statusText.Text = $"Imported & embedded custom font '{entry.Family}' ({entry.File}).";
+            _statusText.Text = $"Imported & embedded custom font '{entry.Family}'.";
         }
         catch (Exception ex)
         {
@@ -1297,13 +1680,10 @@ public sealed class EditorWindow : Window
         }
     }
 
-    private LocaleEntry? FindLocaleEntry(string regionId)
-    {
-        if (!_package.Locales.TryGetValue(_currentLanguage, out var locale))
-            return null;
-
-        return locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase));
-    }
+    private LocaleEntry? FindLocaleEntry(string regionId) =>
+        _package.Locales.TryGetValue(_currentLanguage, out var locale)
+            ? locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase))
+            : null;
 
     private LocaleEntry GetOrCreateLocaleEntry(string regionId)
     {
@@ -1322,10 +1702,8 @@ public sealed class EditorWindow : Window
         return entry;
     }
 
-    private void SetRegionText(string regionId, string content)
-    {
+    private void SetRegionText(string regionId, string content) =>
         GetOrCreateLocaleEntry(regionId).Content = content;
-    }
 
     private PageLayout? GetOrCreateCurrentPageLayout()
     {
@@ -1353,9 +1731,9 @@ public sealed class EditorWindow : Window
             return false;
 
         var page = _package.Manifest.Pages[_currentPageIndex];
-        var x = Math.Clamp(pointerPos.X / bounds.Width * page.Width, 0, page.Width);
-        var y = Math.Clamp(pointerPos.Y / bounds.Height * page.Height, 0, page.Height);
-        pagePoint = new Point2D(x, y);
+        pagePoint = new Point2D(
+            Math.Clamp(pointerPos.X / bounds.Width * page.Width, 0, page.Width),
+            Math.Clamp(pointerPos.Y / bounds.Height * page.Height, 0, page.Height));
         return true;
     }
 
@@ -1403,12 +1781,11 @@ public sealed class EditorWindow : Window
         _baseCanvasHeight = _baseCanvasWidth * ((double)page.Height / page.Width);
         ApplyZoom();
 
-        // Sync animated marching ants overlay
         _regionOverlay.PageWidth = page.Width;
         _regionOverlay.PageHeight = page.Height;
         _regionOverlay.Regions = pageLayout?.Regions ?? [];
         _regionOverlay.SelectedRegion = _selectedRegion;
-        _regionOverlay.ShowOutlines = _previewCheck.IsChecked != true;
+        _regionOverlay.ShowOutlines = _toggleBordersBtn.IsChecked != true;
         _regionOverlay.InvalidateVisual();
     }
 
@@ -1429,6 +1806,19 @@ public sealed class EditorWindow : Window
         _zoomResetBtn.Content = $"{Math.Round(_zoomFactor * 100)}%";
         _regionOverlay.InvalidateVisual();
     }
+
+    private void SetBusy(bool isBusy, string? message = null, double? percent = null, bool indeterminate = false)
+    {
+        _autoDetectBtn.IsEnabled = !isBusy;
+        _progressBar.IsVisible = isBusy;
+        _progressBar.IsIndeterminate = isBusy && indeterminate;
+        if (percent.HasValue)
+            _progressBar.Value = Math.Clamp(percent.Value, 0, 100);
+        if (!string.IsNullOrWhiteSpace(message))
+            _statusText.Text = message;
+    }
+
+    // --- FILE OPERATIONS ---
 
     private async Task ImportSourceAsync()
     {
@@ -1453,20 +1843,20 @@ public sealed class EditorWindow : Window
         if (paths.Count == 0)
             return;
 
+        await ImportPathsAsync(paths);
+    }
+
+    private async Task ImportPathsAsync(List<string> paths)
+    {
         SetBusy(true, "Starting import...", indeterminate: true);
         var progress = new Progress<ImportProgress>(p =>
         {
             Dispatcher.UIThread.Post(() =>
             {
                 if (p.TotalPages > 0)
-                {
-                    var pct = (double)p.CurrentPage / p.TotalPages * 100.0;
-                    SetBusy(true, p.Message, percent: pct, indeterminate: false);
-                }
+                    SetBusy(true, p.Message, percent: (double)p.CurrentPage / p.TotalPages * 100.0, indeterminate: false);
                 else
-                {
                     SetBusy(true, p.Message, indeterminate: true);
-                }
             });
         });
 
@@ -1593,18 +1983,9 @@ public sealed class EditorWindow : Window
             },
             Layout = new ComicLayout
             {
-                Styles =
-                [
-                    new TextStyle { Id = "dialogue", FontId = "comic-neue", FontSize = 32, MinFontSize = 14, MaxFontSize = 42, Color = "#111111", Uppercase = true },
-                    new TextStyle { Id = "caption", FontId = "patrick-hand", FontSize = 26, Color = "#111111", Italic = true },
-                    new TextStyle { Id = "sfx", FontId = "bangers", FontSize = 72, Color = "#FF2200", StrokeColor = "#FFFFFF", StrokeWidth = 6, Bold = true, Uppercase = true }
-                ],
                 Pages = [new PageLayout { PageId = "p001" }]
             }
         };
-        ComicFontCatalog.EnsureBuiltInFontEmbedded(pkg, "comic-neue");
-        ComicFontCatalog.EnsureBuiltInFontEmbedded(pkg, "patrick-hand");
-        ComicFontCatalog.EnsureBuiltInFontEmbedded(pkg, "bangers");
         pkg.Locales["it"] = new ComicLocale { Language = "it" };
         pkg.Pages["pages/001.webp"] = bytes;
         return pkg;
