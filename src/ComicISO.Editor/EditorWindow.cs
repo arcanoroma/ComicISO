@@ -21,11 +21,9 @@ namespace ComicISO.Editor;
 
 public enum EditorTool
 {
-    SmartClick,
-    Select,
-    DrawRect,
-    DrawEllipse,
-    DrawCloud
+    MagicWand,
+    PenTool,
+    Select
 }
 
 public sealed class EditorWindow : Window
@@ -83,12 +81,12 @@ public sealed class EditorWindow : Window
     private int _currentPageIndex;
     private string _currentLanguage = "it";
     private TextRegion? _selectedRegion;
-    private EditorTool _currentTool = EditorTool.SmartClick;
+    private EditorTool _currentTool = EditorTool.MagicWand;
     private bool _suppressUiEvents;
 
-    // Drag-to-draw state (in logical page coordinates)
-    private bool _isDragging;
-    private Point2D _dragStart;
+    // Pen Tool (Polygon + Cubic Bézier) state
+    private readonly List<PenAnchor> _penAnchors = [];
+    private bool _isDraggingPenHandle;
 
     public EditorWindow(string? initialPath = null)
     {
@@ -119,7 +117,16 @@ public sealed class EditorWindow : Window
         _toolCombo.SelectionChanged += (_, _) =>
         {
             if (_toolCombo.SelectedItem is EditorTool tool)
+            {
                 _currentTool = tool;
+                ClearPenPath();
+                _statusText.Text = tool switch
+                {
+                    EditorTool.MagicWand => "MagicWand: click inside any bubble/caption/cloud to trace contour + OCR.",
+                    EditorTool.PenTool => "PenTool: click = polygon corner | click + drag = Bézier curve | click first point or Enter to close | Esc to cancel.",
+                    _ => "Select: click a contour to select it, or click its red ✕ to delete."
+                };
+            }
         };
 
         _languageCombo = new ComboBox { Width = 130 };
@@ -188,6 +195,7 @@ public sealed class EditorWindow : Window
             {
                 _currentPageIndex = _pagesList.SelectedIndex;
                 _selectedRegion = null;
+                ClearPenPath();
                 LoadSelectedRegionIntoInspector();
                 RenderCurrentPage();
             }
@@ -606,6 +614,30 @@ public sealed class EditorWindow : Window
 
         Content = root;
 
+        KeyDown += (_, e) =>
+        {
+            if (_penAnchors.Count == 0)
+                return;
+
+            if (e.Key == Key.Enter && _penAnchors.Count >= 3)
+            {
+                CommitPenPath();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape)
+            {
+                ClearPenPath();
+                _statusText.Text = "Pen path cancelled.";
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Back)
+            {
+                _penAnchors.RemoveAt(_penAnchors.Count - 1);
+                SyncPenOverlay();
+                e.Handled = true;
+            }
+        };
+
         if (!string.IsNullOrWhiteSpace(initialPath) && File.Exists(initialPath))
         {
             if (initialPath.EndsWith(ComicConstants.FileExtension, StringComparison.OrdinalIgnoreCase))
@@ -710,7 +742,17 @@ public sealed class EditorWindow : Window
 
     private async void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!TryMapPointerToPage(e.GetPosition(_canvasImage), out var pt))
+        var controlPos = e.GetPosition(_canvasImage);
+
+        // Red "✕" delete button at top-right of selected contour works in ANY tool mode
+        if (_regionOverlay.HitTestDeleteButton(e.GetPosition(_regionOverlay)))
+        {
+            DeleteSelectedRegion();
+            e.Handled = true;
+            return;
+        }
+
+        if (!TryMapPointerToPage(controlPos, out var pt))
             return;
 
         if (_currentTool == EditorTool.Select)
@@ -719,14 +761,33 @@ public sealed class EditorWindow : Window
             return;
         }
 
-        if (_currentTool == EditorTool.SmartClick)
+        if (_currentTool == EditorTool.MagicWand)
         {
             await SmartSelectAtPointAsync(pt);
             return;
         }
 
-        _isDragging = true;
-        _dragStart = pt;
+        if (_currentTool == EditorTool.PenTool)
+        {
+            // Click near first point (with >= 3 points) closes the polygon/Bézier path
+            if (_penAnchors.Count >= 3 && IsNearFirstPenAnchor(controlPos))
+            {
+                CommitPenPath();
+                return;
+            }
+
+            // Double-click also closes the path if >= 3 points
+            if (e.ClickCount >= 2 && _penAnchors.Count >= 3)
+            {
+                CommitPenPath();
+                return;
+            }
+
+            _penAnchors.Add(new PenAnchor(pt));
+            _isDraggingPenHandle = true;
+            SyncPenOverlay();
+            _statusText.Text = $"PenTool: {_penAnchors.Count} point(s) — click to add corner, drag for Bézier curve, click first point or Enter to close.";
+        }
     }
 
     private async Task SmartSelectAtPointAsync(Point2D clickPoint)
@@ -793,52 +854,81 @@ public sealed class EditorWindow : Window
 
     private void OnCanvasPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (!_isDragging || !TryMapPointerToPage(e.GetPosition(_canvasImage), out var current))
+        if (_currentTool != EditorTool.PenTool || _penAnchors.Count == 0)
             return;
 
-        _regionOverlay.PreviewShape = BuildShapeForTool(_currentTool, _dragStart, current);
-        _regionOverlay.InvalidateVisual();
+        var controlPos = e.GetPosition(_canvasImage);
+        if (!TryMapPointerToPage(controlPos, out var current))
+            return;
+
+        if (_isDraggingPenHandle)
+        {
+            var last = _penAnchors[^1];
+            var dx = current.X - last.Position.X;
+            var dy = current.Y - last.Position.Y;
+            if (dx * dx + dy * dy > 16) // Small deadzone so a normal click stays a crisp polygon corner
+            {
+                last.HandleOut = current;
+                last.HandleIn = new Point2D(last.Position.X - dx, last.Position.Y - dy);
+            }
+            _regionOverlay.PenHoverPoint = null;
+            _regionOverlay.PenHoverClosesPath = false;
+        }
+        else
+        {
+            _regionOverlay.PenHoverPoint = current;
+            _regionOverlay.PenHoverClosesPath = _penAnchors.Count >= 3 && IsNearFirstPenAnchor(controlPos);
+        }
+
+        SyncPenOverlay();
     }
 
     private void OnCanvasPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (!_isDragging)
-            return;
+        if (_isDraggingPenHandle)
+            _isDraggingPenHandle = false;
+    }
 
-        _isDragging = false;
-        _regionOverlay.PreviewShape = null;
+    private bool IsNearFirstPenAnchor(Point controlPos)
+    {
+        if (_penAnchors.Count == 0 || _currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
+            return false;
 
-        if (!TryMapPointerToPage(e.GetPosition(_canvasImage), out var end))
-        {
-            _regionOverlay.InvalidateVisual();
-            return;
-        }
+        var bounds = _canvasImage.Bounds;
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            return false;
 
-        var w = Math.Abs(end.X - _dragStart.X);
-        var h = Math.Abs(end.Y - _dragStart.Y);
+        var page = _package.Manifest.Pages[_currentPageIndex];
+        var first = _penAnchors[0].Position;
+        var fx = first.X / page.Width * bounds.Width;
+        var fy = first.Y / page.Height * bounds.Height;
+        var dx = controlPos.X - fx;
+        var dy = controlPos.Y - fy;
+        return (dx * dx + dy * dy) <= 14.0 * 14.0;
+    }
 
-        if (w < 16 || h < 16)
-        {
-            _regionOverlay.InvalidateVisual();
-            return;
-        }
-
+    private void CommitPenPath()
+    {
         var pageLayout = GetOrCreateCurrentPageLayout();
-        if (pageLayout is null)
+        if (pageLayout is null || _penAnchors.Count < 3)
+        {
+            ClearPenPath();
             return;
+        }
+
+        var shape = RegionOverlayControl.SamplePenPathToPolygon(_penAnchors);
+        ClearPenPath();
 
         var regionId = GenerateUniqueRegionId(pageLayout);
-        var shape = BuildShapeForTool(_currentTool, _dragStart, end);
-
         var region = new TextRegion
         {
             Id = regionId,
-            Type = _currentTool == EditorTool.DrawCloud ? RegionType.Thought : RegionType.Speech,
+            Type = RegionType.Speech,
             StyleId = _package.Layout.Styles.FirstOrDefault()?.Id ?? "dialogue",
             ZIndex = pageLayout.Regions.Count + 1,
             AutoFit = true,
             Shape = shape,
-            Padding = new RegionPadding(12, 16, 12, 16)
+            Padding = new RegionPadding(10, 14, 10, 14)
         };
 
         pageLayout.Regions.Add(region);
@@ -846,22 +936,23 @@ public sealed class EditorWindow : Window
         LoadSelectedRegionIntoInspector();
         RenderCurrentPage();
         _regionTextBox.Focus();
-        _statusText.Text = $"Created region '{region.Id}'. Click 'OCR + Clean Bubble' or type dialogue on the right.";
+        _statusText.Text = $"Created manual contour '{region.Id}'. Click 'OCR + Clean Bubble' or type dialogue.";
     }
 
-    private static RegionShape BuildShapeForTool(EditorTool tool, Point2D start, Point2D end)
+    private void ClearPenPath()
     {
-        var x = Math.Min(start.X, end.X);
-        var y = Math.Min(start.Y, end.Y);
-        var w = Math.Max(1, Math.Abs(end.X - start.X));
-        var h = Math.Max(1, Math.Abs(end.Y - start.Y));
+        _penAnchors.Clear();
+        _isDraggingPenHandle = false;
+        _regionOverlay.PenAnchors = [];
+        _regionOverlay.PenHoverPoint = null;
+        _regionOverlay.PenHoverClosesPath = false;
+        _regionOverlay.InvalidateVisual();
+    }
 
-        return tool switch
-        {
-            EditorTool.DrawEllipse => new EllipseShape(x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0),
-            EditorTool.DrawCloud => RegionOverlayControl.CreateThoughtCloud(x, y, w, h),
-            _ => new RectShape(x, y, w, h)
-        };
+    private void SyncPenOverlay()
+    {
+        _regionOverlay.PenAnchors = _penAnchors;
+        _regionOverlay.InvalidateVisual();
     }
 
     private void SelectRegionAt(Point2D pt)
