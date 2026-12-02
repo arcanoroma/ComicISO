@@ -15,29 +15,36 @@ Instead of keeping separate `.cbr`/`.cbz` archives for every language, a single 
 - **Better accessibility**: Enables font scaling, dyslexia-friendly font overrides, and future guided panel/TTS reading.
 - **Built for translators & creators**: Separate artwork cleaning from translation so translators never have to touch image editors.
 
-## Planned Architecture
+## Architecture
 
-Built with **.NET 10**, **Avalonia UI**, and **SkiaSharp**:
+Built with **.NET 10**, **Avalonia UI 12**, **SkiaSharp 4**, and **ONNX Runtime**:
 
 ```text
 ComicISO/
+├── .github/workflows/
+│   └── ci.yml                  # Cross-platform CI (Windows, macOS, Linux)
 ├── docs/
-│   └── FORMAT_SPEC.md          # Full .ciso v1.0 format specification
+│   ├── FORMAT_SPEC.md          # Full .ciso v1.0 format specification
+│   └── PLATFORMS.md            # Desktop, Android, iOS & WebAssembly build guide
 ├── src/
-│   ├── ComicISO.Format/        # .ciso ZIP container & XML reader/writer (implemented)
-│   ├── ComicISO.Rendering/     # Shared SkiaSharp page & dynamic text renderer (implemented)
-│   ├── ComicISO.Reader.Core/   # Shared Avalonia UI Reader for Desktop, Mobile & Web (implemented)
-│   ├── ComicISO.Reader.Desktop/# Avalonia Desktop Reader host for Win / macOS / Linux (implemented)
-│   ├── ComicISO.Import/        # Importers for CBZ, CBR, CB7, CBT & images + bubble cleaner (implemented)
-│   ├── ComicISO.Editor/        # Avalonia Desktop Editor for Windows, macOS, Linux (implemented)
-│   └── ComicISO.AI/            # Local ONNX pipelines for detection, inpainting, OCR (planned)
+│   ├── ComicISO.Format/        # .ciso ZIP container & XML reader/writer
+│   ├── ComicISO.Rendering/     # Shared SkiaSharp page & dynamic text renderer
+│   ├── ComicISO.Import/        # CBZ, CBR, CB7, CBT, PDF & image importer + bubble cleaner
+│   ├── ComicISO.AI/            # Local ONNX Runtime + built-in heuristic bubble detection, OCR & inpainting
+│   ├── ComicISO.Editor/        # Avalonia Desktop Editor (Windows, macOS, Linux)
+│   ├── ComicISO.Reader.Core/   # Shared Avalonia UI Reader (Desktop, Mobile & Web)
+│   ├── ComicISO.Reader.Desktop/# Avalonia Desktop Reader host (Windows, macOS, Linux)
+│   ├── ComicISO.Reader.Android/# Avalonia Android Reader host
+│   ├── ComicISO.Reader.iOS/    # Avalonia iOS Reader host
+│   └── ComicISO.Reader.Browser/# Avalonia WebAssembly Reader host
 └── tests/
-    └── ComicISO.Tests/         # Unit tests for format & rendering
+    └── ComicISO.Tests/         # Unit tests for format, rendering, import, PDF & AI
 ```
 
-## Format Specification
+## Documentation
 
-See [docs/FORMAT_SPEC.md](docs/FORMAT_SPEC.md) for the complete `.ciso` v1.0 specification (container layout, ZIP compression strategy, `manifest.xml`, `layout.xml`, and `locales/*.xml`).
+- **Format Specification**: [docs/FORMAT_SPEC.md](docs/FORMAT_SPEC.md)
+- **Mobile & Web Build Guide**: [docs/PLATFORMS.md](docs/PLATFORMS.md)
 
 ## Getting Started
 

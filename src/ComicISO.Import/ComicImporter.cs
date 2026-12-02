@@ -10,11 +10,12 @@ public sealed class ImportOptions
     public string DefaultLanguageCode { get; set; } = "it";
     public string DefaultLanguageName { get; set; } = "Italiano";
     public int WebpQuality { get; set; } = 90;
+    public int PdfTargetWidth { get; set; } = 1600;
     public ReadingDirection ReadingDirection { get; set; } = ReadingDirection.Ltr;
 }
 
 /// <summary>
-/// Imports existing comics (.cbz, .cbr, .cb7, .cbt, image folders, or image files)
+/// Imports existing comics (.cbz, .cbr, .cb7, .cbt, .pdf, image folders, or image files)
 /// into an editable <see cref="ComicPackage"/> ready for bubble cleaning and localization.
 /// </summary>
 public static class ComicImporter
@@ -54,10 +55,13 @@ public static class ComicImporter
         if (SupportedArchiveExtensions.Contains(ext))
             return ImportFromArchive(path, baseTitle, options);
 
+        if (ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+            return ImportFromPdf(path, baseTitle, options);
+
         if (SupportedImageExtensions.Contains(ext))
             return ImportFromImageFiles([path], baseTitle, options);
 
-        throw new NotSupportedException($"Unsupported import format '{ext}'. Supported: CBZ, CBR, CB7, CBT, and image files.");
+        throw new NotSupportedException($"Unsupported import format '{ext}'. Supported: CBZ, CBR, CB7, CBT, PDF, and image files.");
     }
 
     public static ComicPackage ImportFromImageFiles(
@@ -105,10 +109,64 @@ public static class ComicImporter
         return BuildPackageFromRawPages(rawPages, title, options);
     }
 
+    public static ComicPackage ImportFromPdf(
+        string pdfPath,
+        string title,
+        ImportOptions? options = null)
+    {
+        options ??= new ImportOptions();
+        var webpPages = PdfPageImporter.RenderPdfPagesToWebp(
+            pdfPath,
+            options.PdfTargetWidth,
+            options.WebpQuality);
+
+        var package = CreatePackageShell(title, options);
+        var pageNum = 0;
+
+        foreach (var webpBytes in webpPages)
+        {
+            using var data = SKData.CreateCopy(webpBytes);
+            using var img = SKImage.FromEncodedData(data);
+            if (img is null)
+                continue;
+
+            pageNum++;
+            AddPageToPackage(package, pageNum, img.Width, img.Height, webpBytes);
+        }
+
+        if (package.Manifest.Pages.Count > 0)
+            package.Manifest.Metadata.CoverPage = package.Manifest.Pages[0].Id;
+
+        return package;
+    }
+
     private static ComicPackage BuildPackageFromRawPages(
         IReadOnlyList<byte[]> rawImages,
         string title,
         ImportOptions options)
+    {
+        var package = CreatePackageShell(title, options);
+        var pageNum = 0;
+
+        for (var i = 0; i < rawImages.Count; i++)
+        {
+            using var data = SKData.CreateCopy(rawImages[i]);
+            using var img = SKImage.FromEncodedData(data);
+            if (img is null)
+                continue;
+
+            using var encoded = img.Encode(SKEncodedImageFormat.Webp, Math.Clamp(options.WebpQuality, 1, 100));
+            pageNum++;
+            AddPageToPackage(package, pageNum, img.Width, img.Height, encoded.ToArray());
+        }
+
+        if (package.Manifest.Pages.Count > 0)
+            package.Manifest.Metadata.CoverPage = package.Manifest.Pages[0].Id;
+
+        return package;
+    }
+
+    private static ComicPackage CreatePackageShell(string title, ImportOptions options)
     {
         var package = new ComicPackage
         {
@@ -148,33 +206,28 @@ public static class ComicImporter
             Metadata = new LocaleMetadata { Title = package.Manifest.Metadata.Title }
         };
 
-        for (var i = 0; i < rawImages.Count; i++)
-        {
-            using var data = SKData.CreateCopy(rawImages[i]);
-            using var img = SKImage.FromEncodedData(data);
-            if (img is null)
-                continue;
-
-            using var encoded = img.Encode(SKEncodedImageFormat.Webp, Math.Clamp(options.WebpQuality, 1, 100));
-            var pageNum = i + 1;
-            var pageId = $"p{pageNum:D3}";
-            var archivePath = $"pages/{pageNum:D3}.webp";
-
-            package.Manifest.Pages.Add(new PageEntry
-            {
-                Id = pageId,
-                File = archivePath,
-                Width = img.Width,
-                Height = img.Height
-            });
-
-            package.Layout.Pages.Add(new PageLayout { PageId = pageId });
-            package.Pages[archivePath] = encoded.ToArray();
-        }
-
-        if (package.Manifest.Pages.Count > 0)
-            package.Manifest.Metadata.CoverPage = package.Manifest.Pages[0].Id;
-
         return package;
+    }
+
+    private static void AddPageToPackage(
+        ComicPackage package,
+        int pageNum,
+        int width,
+        int height,
+        byte[] webpBytes)
+    {
+        var pageId = $"p{pageNum:D3}";
+        var archivePath = $"pages/{pageNum:D3}.webp";
+
+        package.Manifest.Pages.Add(new PageEntry
+        {
+            Id = pageId,
+            File = archivePath,
+            Width = width,
+            Height = height
+        });
+
+        package.Layout.Pages.Add(new PageLayout { PageId = pageId });
+        package.Pages[archivePath] = webpBytes;
     }
 }

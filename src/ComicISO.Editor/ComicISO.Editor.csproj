@@ -4,6 +4,7 @@
     <ProjectReference Include="..\ComicISO.Format\ComicISO.Format.csproj" />
     <ProjectReference Include="..\ComicISO.Rendering\ComicISO.Rendering.csproj" />
     <ProjectReference Include="..\ComicISO.Import\ComicISO.Import.csproj" />
+    <ProjectReference Include="..\ComicISO.AI\ComicISO.AI.csproj" />
   </ItemGroup>
 
   <ItemGroup>

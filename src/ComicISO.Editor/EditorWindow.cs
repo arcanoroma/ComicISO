@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using ComicISO.AI;
 using ComicISO.Format;
 using ComicISO.Format.Models;
 using ComicISO.Import;
@@ -27,6 +28,7 @@ public sealed class EditorWindow : Window
 {
     private readonly ComicPageRenderer _renderer = new();
     private readonly IInpaintingProvider _bubbleCleaner = new SmartFillBubbleCleaner();
+    private readonly ComicAnalysisPipeline _aiPipeline = new();
 
     private readonly ListBox _pagesList;
     private readonly ComboBox _languageCombo;
@@ -66,7 +68,7 @@ public sealed class EditorWindow : Window
         Background = new SolidColorBrush(Color.Parse("#16181D"));
 
         // --- TOP TOOLBAR ---
-        var importBtn = new Button { Content = "Import CBZ/CBR/Image" };
+        var importBtn = new Button { Content = "Import CBZ/CBR/PDF/Image" };
         importBtn.Click += async (_, _) => await ImportSourceAsync();
 
         var openBtn = new Button { Content = "Open .ciso" };
@@ -74,6 +76,9 @@ public sealed class EditorWindow : Window
 
         var saveBtn = new Button { Content = "Save .ciso" };
         saveBtn.Click += async (_, _) => await SaveCisoAsync();
+
+        var autoDetectBtn = new Button { Content = "Auto-Detect & Clean" };
+        autoDetectBtn.Click += (_, _) => AutoDetectCurrentPage();
 
         _toolCombo = new ComboBox
         {
@@ -120,6 +125,7 @@ public sealed class EditorWindow : Window
                     importBtn,
                     openBtn,
                     saveBtn,
+                    autoDetectBtn,
                     new TextBlock { Text = "Tool:", VerticalAlignment = LayoutVerticalAlignment.Center, Foreground = Brushes.LightGray, Margin = new Thickness(8, 0, 0, 0) },
                     _toolCombo,
                     new TextBlock { Text = "Lang:", VerticalAlignment = LayoutVerticalAlignment.Center, Foreground = Brushes.LightGray, Margin = new Thickness(8, 0, 0, 0) },
@@ -511,6 +517,26 @@ public sealed class EditorWindow : Window
         _statusText.Text = $"Cleaned original artwork inside '{_selectedRegion.Id}'.";
     }
 
+    private void AutoDetectCurrentPage()
+    {
+        if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
+            return;
+
+        var page = _package.Manifest.Pages[_currentPageIndex];
+        var result = _aiPipeline.AnalyzePage(_package, page.Id, new ComicAnalysisOptions
+        {
+            TargetLanguage = _currentLanguage,
+            CleanArtwork = true,
+            RunOcr = true
+        });
+
+        var pageLayout = GetOrCreateCurrentPageLayout();
+        _selectedRegion = pageLayout?.Regions.LastOrDefault();
+        LoadSelectedRegionIntoInspector();
+        RenderCurrentPage();
+        _statusText.Text = $"Auto-detected {result.RegionsDetected} bubble(s) and cleaned {result.RegionsCleaned} on {page.Id}.";
+    }
+
     private void DeleteSelectedRegion()
     {
         var pageLayout = GetOrCreateCurrentPageLayout();
@@ -684,13 +710,13 @@ public sealed class EditorWindow : Window
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Import CBZ, CBR, CB7 or Comic Images",
+            Title = "Import CBZ, CBR, CB7, PDF or Comic Images",
             AllowMultiple = true,
             FileTypeFilter =
             [
-                new FilePickerFileType("Comics & Images")
+                new FilePickerFileType("Comics, PDF & Images")
                 {
-                    Patterns = ["*.cbz", "*.cbr", "*.cb7", "*.cbt", "*.zip", "*.png", "*.jpg", "*.jpeg", "*.webp"]
+                    Patterns = ["*.cbz", "*.cbr", "*.cb7", "*.cbt", "*.pdf", "*.zip", "*.png", "*.jpg", "*.jpeg", "*.webp"]
                 },
                 FilePickerFileTypes.All
             ]
