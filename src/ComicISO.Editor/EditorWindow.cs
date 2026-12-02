@@ -49,6 +49,7 @@ public sealed class EditorWindow : Window
     private readonly TextBlock _activeLangBadge;
     private readonly TextBlock _statusText;
     private readonly ProgressBar _progressBar;
+    private readonly ImportCoverFlowControl _importCoverFlow;
     private readonly Image _canvasImage;
     private readonly Grid _canvasHost;
     private readonly RegionOverlayControl _regionOverlay;
@@ -362,7 +363,8 @@ public sealed class EditorWindow : Window
                 {
                     var embedded = ComicFontCatalog.EnsureBuiltInFontEmbedded(_package, choice.FontId);
                     resolvedFontId = embedded.Id;
-                    _statusText.Text = $"Embedded built-in font '{embedded.Family}' into .ciso package.";
+                    if (_statusText is not null)
+                        _statusText.Text = $"Embedded built-in font '{embedded.Family}' into .ciso package.";
                 }
 
                 var entry = GetOrCreateLocaleEntry(_selectedRegion.Id);
@@ -579,16 +581,20 @@ public sealed class EditorWindow : Window
             Child = statusDock
         };
 
+        _importCoverFlow = new ImportCoverFlowControl();
+
         // --- ROOT LAYOUT ---
         var root = new DockPanel();
         DockPanel.SetDock(menuDock, Dock.Top);
         DockPanel.SetDock(statusBar, Dock.Bottom);
+        DockPanel.SetDock(_importCoverFlow, Dock.Bottom);
         DockPanel.SetDock(toolStrip, Dock.Left);
         DockPanel.SetDock(leftPane, Dock.Left);
         DockPanel.SetDock(rightPane, Dock.Right);
 
         root.Children.Add(menuDock);
         root.Children.Add(statusBar);
+        root.Children.Add(_importCoverFlow);
         root.Children.Add(toolStrip);
         root.Children.Add(leftPane);
         root.Children.Add(rightPane);
@@ -1849,6 +1855,7 @@ public sealed class EditorWindow : Window
     private async Task ImportPathsAsync(List<string> paths)
     {
         SetBusy(true, "Starting import...", indeterminate: true);
+        _importCoverFlow.BeginImport();
         var progress = new Progress<ImportProgress>(p =>
         {
             Dispatcher.UIThread.Post(() =>
@@ -1857,6 +1864,9 @@ public sealed class EditorWindow : Window
                     SetBusy(true, p.Message, percent: (double)p.CurrentPage / p.TotalPages * 100.0, indeterminate: false);
                 else
                     SetBusy(true, p.Message, indeterminate: true);
+
+                if (p.ThumbnailPng is { Length: > 0 })
+                    _importCoverFlow.AddThumbnail(p.CurrentPage, p.ThumbnailPng);
             });
         });
 
@@ -1875,6 +1885,7 @@ public sealed class EditorWindow : Window
         }
         finally
         {
+            _importCoverFlow.EndImport();
             SetBusy(false);
         }
     }

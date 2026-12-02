@@ -30,7 +30,7 @@ public sealed class SmartFillBubbleCleaner : IInpaintingProvider
         using var surface = SKSurface.Create(new SKImageInfo(decoded.Width, decoded.Height, SKColorType.Rgba8888, SKAlphaType.Premul));
         var canvas = surface.Canvas;
         using var baseImage = SKImage.FromBitmap(decoded);
-        canvas.DrawImage(baseImage, 0, 0);
+        canvas.DrawImage(baseImage, new SKRect(0, 0, decoded.Width, decoded.Height), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
 
         using var path = ShapeGeometry.CreatePath(shape);
         using var fillPaint = new SKPaint

@@ -5,7 +5,7 @@ using SkiaSharp;
 
 namespace ComicISO.Import;
 
-public sealed record ImportProgress(int CurrentPage, int TotalPages, string Message);
+public sealed record ImportProgress(int CurrentPage, int TotalPages, string Message, byte[]? ThumbnailPng = null);
 
 public sealed class ImportOptions
 {
@@ -125,7 +125,8 @@ public static class ComicImporter
             using var encoded = img.Encode(SKEncodedImageFormat.Webp, Math.Clamp(options.WebpQuality, 1, 100));
             pageNum++;
             AddPageToPackage(package, pageNum, img.Width, img.Height, encoded.ToArray());
-            progress?.Report(new ImportProgress(i + 1, total, $"Imported page {i + 1} / {total}..."));
+            var thumb = progress is not null ? CreateThumbnailPng(img) : null;
+            progress?.Report(new ImportProgress(i + 1, total, $"Imported page {i + 1} / {total}...", thumb));
         }
 
         if (package.Manifest.Pages.Count > 0)
@@ -192,7 +193,8 @@ public static class ComicImporter
             using var encoded = img.Encode(SKEncodedImageFormat.Webp, Math.Clamp(options.WebpQuality, 1, 100));
             pageNum++;
             AddPageToPackage(package, pageNum, img.Width, img.Height, encoded.ToArray());
-            progress?.Report(new ImportProgress(i + 1, rawImages.Count, $"Encoding page {i + 1} / {rawImages.Count}..."));
+            var thumb = progress is not null ? CreateThumbnailPng(img) : null;
+            progress?.Report(new ImportProgress(i + 1, rawImages.Count, $"Encoding page {i + 1} / {rawImages.Count}...", thumb));
         }
 
         if (package.Manifest.Pages.Count > 0)
@@ -202,6 +204,20 @@ public static class ComicImporter
         }
 
         return package;
+    }
+
+    internal static byte[] CreateThumbnailPng(SKImage source, int maxHeight = 96)
+    {
+        var scale = Math.Min(1.0, (double)maxHeight / Math.Max(1, source.Height));
+        var w = Math.Max(1, (int)Math.Round(source.Width * scale));
+        var h = Math.Max(1, (int)Math.Round(source.Height * scale));
+
+        using var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Opaque));
+        surface.Canvas.Clear(SKColors.White);
+        surface.Canvas.DrawImage(source, new SKRect(0, 0, w, h), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
+        using var snap = surface.Snapshot();
+        using var png = snap.Encode(SKEncodedImageFormat.Png, 85);
+        return png.ToArray();
     }
 
     private static void ScaleDefaultStylesToPageHeight(ComicPackage package)
