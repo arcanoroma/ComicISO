@@ -31,13 +31,13 @@ public static class EditorIcons
         c.Clear(SKColors.Transparent);
 
         // Wand shaft pointing top-left (tip at 7,7 -> handle at 26,26)
-        using var wandPath = new SKPathBuilder()
-            .MoveTo(7, 9)
-            .LineTo(9, 7)
-            .LineTo(27, 25)
-            .LineTo(25, 27)
-            .Close()
-            .Detach();
+        using var wandBuilder = new SKPathBuilder();
+        wandBuilder.MoveTo(7, 9);
+        wandBuilder.LineTo(9, 7);
+        wandBuilder.LineTo(27, 25);
+        wandBuilder.LineTo(25, 27);
+        wandBuilder.Close();
+        using var wandPath = wandBuilder.Detach();
 
         using var outlinePaint = new SKPaint
         {
@@ -65,13 +65,13 @@ public static class EditorIcons
         c.DrawPath(wandPath, whiteFill);
 
         // Glowing wand tip band
-        using var tipPath = new SKPathBuilder()
-            .MoveTo(7, 9)
-            .LineTo(9, 7)
-            .LineTo(13, 11)
-            .LineTo(11, 13)
-            .Close()
-            .Detach();
+        using var tipBuilder = new SKPathBuilder();
+        tipBuilder.MoveTo(7, 9);
+        tipBuilder.LineTo(9, 7);
+        tipBuilder.LineTo(13, 11);
+        tipBuilder.LineTo(11, 13);
+        tipBuilder.Close();
+        using var tipPath = tipBuilder.Detach();
         c.DrawPath(tipPath, tipFill);
 
         // Sparkle rays around the tip (7, 7)
