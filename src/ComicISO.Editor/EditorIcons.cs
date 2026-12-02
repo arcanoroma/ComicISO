@@ -27,10 +27,6 @@ public static class EditorIcons
     public const string SelectArrow =
         "M5,3 L19,12 L12,13.5 L15,20.5 L12.5,21.5 L9.5,14.5 L5,18 Z";
 
-    // Auto-Detect & Clean (document + scan sparkles)
-    public const string AutoDetect =
-        "M4,4 L9,4 L9,6 L6,6 L6,9 L4,9 Z M15,4 L20,4 L20,9 L18,9 L18,6 L15,6 Z M4,15 L6,15 L6,18 L9,18 L9,20 L4,20 Z M18,15 L20,15 L20,20 L15,20 L15,18 L18,18 Z M12,7 L13.4,10.6 L17,12 L13.4,13.4 L12,17 L10.6,13.4 L7,12 L10.6,10.6 Z";
-
     // Toggle Dynamic Text ("T")
     public const string ToggleText =
         "M4,5 L20,5 L20,8 L13.5,8 L13.5,20 L10.5,20 L10.5,8 L4,8 Z";

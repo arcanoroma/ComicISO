@@ -42,7 +42,6 @@ public sealed class EditorWindow : Window
     private readonly Button _magicWandBtn;
     private readonly Button _penToolBtn;
     private readonly Button _selectToolBtn;
-    private readonly Button _autoDetectBtn;
     private readonly ToggleButton _toggleTextBtn;
     private readonly ToggleButton _toggleBordersBtn;
 
@@ -98,6 +97,7 @@ public sealed class EditorWindow : Window
     private HashSet<string> _cleanedRegionIds = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<RegionType, string> _typeFontPresets = EditorSessionManager.CreateDefaultTypeFontPresets();
     private TranslationSettings _translationSettings = ComicTranslator.LoadSettings();
+    private bool _autoTranslateNewBubbles = true;
 
     private int _currentPageIndex;
     private string _currentLanguage = "it";
@@ -204,11 +204,6 @@ public sealed class EditorWindow : Window
             "Select Tool — Click an existing contour to select it",
             () => SetActiveTool(EditorTool.Select));
 
-        _autoDetectBtn = CreateSquareToolButton(
-            EditorIcons.AutoDetect,
-            "Auto-Detect & Clean — Automatically detect all text bubbles on this page, run OCR, and clean",
-            async () => await AutoDetectCurrentPageAsync());
-
         _toggleTextBtn = CreateSquareToggleButton(
             EditorIcons.ToggleText,
             "Hide / Show Dynamic Text — Quickly compare cleaned artwork against rendered text");
@@ -243,8 +238,6 @@ public sealed class EditorWindow : Window
                     _magicWandBtn,
                     _penToolBtn,
                     _selectToolBtn,
-                    new Separator { Margin = new Thickness(2, 4) },
-                    _autoDetectBtn,
                     new Separator { Margin = new Thickness(2, 4) },
                     _toggleTextBtn,
                     _toggleBordersBtn
@@ -930,6 +923,17 @@ public sealed class EditorWindow : Window
 
         _languageMenu.Items.Add(new Separator());
 
+        var autoTransItem = new MenuItem { Header = _autoTranslateNewBubbles ? "✓ Auto-Translate New Bubbles" : "   Auto-Translate New Bubbles" };
+        autoTransItem.Click += (_, _) =>
+        {
+            _autoTranslateNewBubbles = !_autoTranslateNewBubbles;
+            RebuildLanguageMenu();
+            _statusText.Text = _autoTranslateNewBubbles
+                ? "Auto-translate ON: every Magic Wand / Pen click will also translate into other comic languages."
+                : "Auto-translate OFF: translate manually when ready.";
+        };
+        _languageMenu.Items.Add(autoTransItem);
+
         var translatePageItem = new MenuItem { Header = $"Translate Current Page → '{_currentLanguage}'" };
         translatePageItem.Click += async (_, _) => await TranslateCurrentPageAsync();
         _languageMenu.Items.Add(translatePageItem);
@@ -1364,14 +1368,17 @@ public sealed class EditorWindow : Window
             await RebuildPageArtworkAsync(page.Id);
 
             if (!string.IsNullOrWhiteSpace(recognizedText))
+            {
                 SetRegionText(region.Id, recognizedText);
+                await AutoTranslateRegionToOtherLanguagesAsync(region.Id, lang, recognizedText, targetPackage);
+            }
 
             _selectedRegion = region;
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
             _statusText.Text = string.IsNullOrWhiteSpace(recognizedText)
                 ? $"Magic Wand created & cleaned '{region.Id}' (click red ✕ to undo & restore art)."
-                : $"Magic Wand created '{region.Id}' + OCR loaded & cleaned (click red ✕ to undo & restore art).";
+                : $"Magic Wand created '{region.Id}' + OCR & auto-translated (click red ✕ to undo & restore art).";
         }
         finally
         {
@@ -1482,7 +1489,10 @@ public sealed class EditorWindow : Window
 
                 var recognized = await Task.Run(() => _ocrProvider.RecognizeText(originalCopy, region.Shape, lang));
                 if (!string.IsNullOrWhiteSpace(recognized))
+                {
                     SetRegionText(region.Id, recognized);
+                    await AutoTranslateRegionToOtherLanguagesAsync(region.Id, lang, recognized, _package);
+                }
 
                 _cleanedRegionIds.Add(region.Id);
                 await RebuildPageArtworkAsync(page.Id);
@@ -1690,80 +1700,54 @@ public sealed class EditorWindow : Window
         }
     }
 
-    private async Task AutoDetectCurrentPageAsync()
+    private async Task AutoTranslateRegionToOtherLanguagesAsync(
+        string regionId,
+        string sourceLang,
+        string sourceText,
+        ComicPackage targetPackage)
     {
-        await _operationGate.WaitAsync();
-        try
+        if (!_autoTranslateNewBubbles || string.IsNullOrWhiteSpace(sourceText))
+            return;
+
+        var otherLangs = _package.Manifest.Languages
+            .Select(l => l.Code)
+            .Where(c => !string.Equals(c, sourceLang, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (otherLangs.Count == 0)
+            return;
+
+        SetPointerSpinner(PointerSpinnerPhase.Translating);
+        var provider = ComicTranslator.CreateProvider(_translationSettings);
+
+        foreach (var targetLang in otherLangs)
         {
-            if (_currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
-                return;
-
-            var targetPackage = _package;
-            var page = _package.Manifest.Pages[_currentPageIndex];
-            if (!_originalPages.TryGetValue(page.File, out var originalBytes))
-                return;
-
-            var originalCopy = originalBytes.ToArray();
-            var lang = _currentLanguage;
-
-            // Phase 1: Yellow spinning ring while detecting contours
-            SetPointerSpinner(PointerSpinnerPhase.TracingContour);
-            SetBusy(true, $"Auto-detecting contours on {page.Id}...", indeterminate: true);
-
-            var detector = new HeuristicBubbleDetector();
-            var bubbles = await Task.Run(() => detector.DetectBubbles(originalCopy));
             if (!ReferenceEquals(_package, targetPackage))
                 return;
 
-            // Phase 2: Blue spinning ring while running OCR on each detected bubble
-            SetPointerSpinner(PointerSpinnerPhase.RunningOcr);
-            SetBusy(true, $"Running OCR on {bubbles.Count} bubble(s)...", indeterminate: true);
-
-            var results = await Task.Run(() =>
-                bubbles.Select(b => (Bubble: b, Text: _ocrProvider.RecognizeText(originalCopy, b.Shape, lang))).ToList());
-            if (!ReferenceEquals(_package, targetPackage))
-                return;
-
-            var pageLayout = GetOrCreateCurrentPageLayout();
-            if (pageLayout is null)
-                return;
-
-            var textCount = 0;
-            foreach (var (bubble, text) in results)
+            SetBusy(true, $"Translating '{regionId}' ({sourceLang} → {targetLang})...", indeterminate: true);
+            try
             {
-                var regionId = GenerateUniqueRegionId(pageLayout);
-                var region = new TextRegion
-                {
-                    Id = regionId,
-                    Type = bubble.SuggestedType,
-                    StyleId = EnsureStyleForRegionType(bubble.SuggestedType),
-                    ZIndex = pageLayout.Regions.Count + 1,
-                    AutoFit = true,
-                    Shape = bubble.Shape,
-                    Padding = new RegionPadding(10, 14, 10, 14)
-                };
+                var translated = await provider.TranslateAsync(sourceText, sourceLang, targetLang);
+                if (!ReferenceEquals(_package, targetPackage) || string.IsNullOrWhiteSpace(translated))
+                    continue;
 
-                pageLayout.Regions.Add(region);
-                _cleanedRegionIds.Add(region.Id);
-                if (!string.IsNullOrWhiteSpace(text))
+                if (!_package.Locales.TryGetValue(targetLang, out var locale))
                 {
-                    SetRegionText(region.Id, text);
-                    textCount++;
+                    locale = new ComicLocale { Language = targetLang };
+                    _package.Locales[targetLang] = locale;
                 }
+
+                var entry = locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase));
+                if (entry is null)
+                    locale.Entries.Add(new LocaleEntry { RegionId = regionId, Content = translated });
+                else
+                    entry.Content = translated;
             }
-
-            await RebuildPageArtworkAsync(page.Id);
-
-            _selectedRegion = pageLayout.Regions.LastOrDefault();
-            LoadSelectedRegionIntoInspector();
-            RenderCurrentPage();
-            _statusText.Text = $"Auto-detected {results.Count} bubble(s), OCR read {textCount} text(s). Delete any wrong contour with red ✕ to restore original art.";
-        }
-        finally
-        {
-            SetPointerSpinner(PointerSpinnerPhase.None);
-            SetBusy(false);
-            _operationGate.Release();
+            catch
+            {
+                // Keep workflow non-blocking even if offline / translation API temporarily unavailable
+            }
         }
     }
 
@@ -2140,8 +2124,7 @@ public sealed class EditorWindow : Window
 
     private void SetBusy(bool isBusy, string? message = null, double? percent = null, bool indeterminate = false, bool blockTools = true)
     {
-        if (blockTools || !isBusy)
-            _autoDetectBtn.IsEnabled = !isBusy;
+        _ = blockTools;
         _progressBar.IsVisible = isBusy;
         _progressBar.IsIndeterminate = isBusy && indeterminate;
         if (percent.HasValue)
