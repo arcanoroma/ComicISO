@@ -38,11 +38,16 @@ public sealed class EditorWindow : Window
     private readonly TextBlock _statusText;
     private readonly Image _canvasImage;
 
+    private sealed record FontChoice(string? FontId, string Label, bool IsBuiltIn);
+
     // Inspector controls
     private readonly TextBox _titleBox;
     private readonly TextBlock _selectedRegionLabel;
     private readonly ComboBox _regionTypeCombo;
     private readonly ComboBox _regionStyleCombo;
+    private readonly ComboBox _regionFontCombo;
+    private readonly Button _importFontBtn;
+    private readonly NumericUpDown _fontSizeInput;
     private readonly NumericUpDown _rotationInput;
     private readonly CheckBox _autoFitCheck;
     private readonly TextBox _regionTextBox;
@@ -222,6 +227,43 @@ public sealed class EditorWindow : Window
             }
         };
 
+        _regionFontCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        _regionFontCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _selectedRegion is null) return;
+            if (_regionFontCombo.SelectedItem is FontChoice choice)
+            {
+                string? resolvedFontId = choice.FontId;
+                if (choice.IsBuiltIn && !string.IsNullOrWhiteSpace(choice.FontId))
+                {
+                    var embedded = ComicFontCatalog.EnsureBuiltInFontEmbedded(_package, choice.FontId);
+                    resolvedFontId = embedded.Id;
+                    _statusText.Text = $"Embedded built-in comic font '{embedded.Family}' into .ciso package.";
+                }
+
+                var entry = GetOrCreateLocaleEntry(_selectedRegion.Id);
+                entry.FontId = resolvedFontId;
+                RenderCurrentPage();
+            }
+        };
+
+        _importFontBtn = new Button
+        {
+            Content = "+ Import Font (.ttf / .otf)",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        _importFontBtn.Click += async (_, _) => await ImportCustomFontAsync();
+
+        _fontSizeInput = new NumericUpDown { Minimum = 0, Maximum = 240, Increment = 2, Value = 0 };
+        _fontSizeInput.ValueChanged += (_, _) =>
+        {
+            if (_suppressUiEvents || _selectedRegion is null) return;
+            var entry = GetOrCreateLocaleEntry(_selectedRegion.Id);
+            var val = (double)(_fontSizeInput.Value ?? 0);
+            entry.FontSize = val > 0 ? val : null;
+            RenderCurrentPage();
+        };
+
         _rotationInput = new NumericUpDown { Minimum = -180, Maximum = 180, Increment = 1, Value = 0 };
         _rotationInput.ValueChanged += (_, _) =>
         {
@@ -281,6 +323,11 @@ public sealed class EditorWindow : Window
                 _regionTypeCombo,
                 new TextBlock { Text = "Style", FontSize = 12, Foreground = Brushes.LightGray },
                 _regionStyleCombo,
+                new TextBlock { Text = "Font (embedded in .ciso)", FontSize = 12, Foreground = Brushes.LightGray },
+                _regionFontCombo,
+                _importFontBtn,
+                new TextBlock { Text = "Font Size (0 = style default)", FontSize = 12, Foreground = Brushes.LightGray },
+                _fontSizeInput,
                 new TextBlock { Text = "Rotation (°)", FontSize = 12, Foreground = Brushes.LightGray },
                 _rotationInput,
                 _autoFitCheck,
@@ -362,6 +409,7 @@ public sealed class EditorWindow : Window
 
             RefreshLanguageCombo();
             _regionStyleCombo.ItemsSource = _package.Layout.Styles.Select(s => s.Id).ToList();
+            RefreshFontCombo();
         }
         finally
         {
@@ -562,6 +610,8 @@ public sealed class EditorWindow : Window
             var hasRegion = _selectedRegion is not null;
             _regionTypeCombo.IsEnabled = hasRegion;
             _regionStyleCombo.IsEnabled = hasRegion;
+            _regionFontCombo.IsEnabled = hasRegion;
+            _fontSizeInput.IsEnabled = hasRegion;
             _rotationInput.IsEnabled = hasRegion;
             _autoFitCheck.IsEnabled = hasRegion;
             _regionTextBox.IsEnabled = hasRegion;
@@ -572,6 +622,7 @@ public sealed class EditorWindow : Window
             {
                 _selectedRegionLabel.Text = "No region selected";
                 _regionTextBox.Text = string.Empty;
+                _fontSizeInput.Value = 0;
                 return;
             }
 
@@ -580,7 +631,17 @@ public sealed class EditorWindow : Window
             _regionStyleCombo.SelectedItem = _selectedRegion.StyleId;
             _rotationInput.Value = (decimal)_selectedRegion.Rotation;
             _autoFitCheck.IsChecked = _selectedRegion.AutoFit;
-            _regionTextBox.Text = GetRegionText(_selectedRegion.Id);
+
+            var entry = FindLocaleEntry(_selectedRegion.Id);
+            _regionTextBox.Text = entry?.Content ?? string.Empty;
+            _fontSizeInput.Value = (decimal)(entry?.FontSize ?? 0);
+
+            if (_regionFontCombo.ItemsSource is IEnumerable<FontChoice> choices)
+            {
+                _regionFontCombo.SelectedItem = choices.FirstOrDefault(
+                    c => string.Equals(c.FontId, entry?.FontId, StringComparison.OrdinalIgnoreCase))
+                    ?? choices.FirstOrDefault();
+            }
         }
         finally
         {
@@ -588,16 +649,88 @@ public sealed class EditorWindow : Window
         }
     }
 
-    private string GetRegionText(string regionId)
+    private void RefreshFontCombo()
     {
-        if (!_package.Locales.TryGetValue(_currentLanguage, out var locale))
-            return string.Empty;
+        var choices = new List<FontChoice>
+        {
+            new(null, "(Style default)", IsBuiltIn: false)
+        };
 
-        return locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase))?.Content
-               ?? string.Empty;
+        var builtInIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var builtIn in ComicFontCatalog.BuiltInFonts)
+        {
+            builtInIds.Add(builtIn.Id);
+            choices.Add(new FontChoice(builtIn.Id, $"{builtIn.DisplayName} ({builtIn.Category})", IsBuiltIn: true));
+        }
+
+        foreach (var custom in _package.Manifest.Fonts)
+        {
+            if (!builtInIds.Contains(custom.Id))
+                choices.Add(new FontChoice(custom.Id, $"{custom.Family} [Imported]", IsBuiltIn: false));
+        }
+
+        _regionFontCombo.ItemsSource = choices;
+        _regionFontCombo.DisplayMemberBinding = new Avalonia.Data.Binding(nameof(FontChoice.Label));
     }
 
-    private void SetRegionText(string regionId, string content)
+    private async Task ImportCustomFontAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Import Custom Comic Font (.ttf / .otf / .woff2)",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("Font Files") { Patterns = ["*.ttf", "*.otf", "*.woff2"] },
+                FilePickerFileTypes.All
+            ]
+        });
+
+        if (files.Count == 0)
+            return;
+
+        try
+        {
+            await using var stream = await files[0].OpenReadAsync();
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+
+            var entry = ComicFontCatalog.ImportCustomFont(_package, files[0].Name, ms.ToArray());
+
+            _suppressUiEvents = true;
+            try
+            {
+                RefreshFontCombo();
+                if (_selectedRegion is not null)
+                {
+                    var localeEntry = GetOrCreateLocaleEntry(_selectedRegion.Id);
+                    localeEntry.FontId = entry.Id;
+                }
+            }
+            finally
+            {
+                _suppressUiEvents = false;
+            }
+
+            LoadSelectedRegionIntoInspector();
+            RenderCurrentPage();
+            _statusText.Text = $"Imported & embedded custom font '{entry.Family}' ({entry.File}).";
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = $"Font import error: {ex.Message}";
+        }
+    }
+
+    private LocaleEntry? FindLocaleEntry(string regionId)
+    {
+        if (!_package.Locales.TryGetValue(_currentLanguage, out var locale))
+            return null;
+
+        return locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private LocaleEntry GetOrCreateLocaleEntry(string regionId)
     {
         if (!_package.Locales.TryGetValue(_currentLanguage, out var locale))
         {
@@ -608,13 +741,15 @@ public sealed class EditorWindow : Window
         var entry = locale.Entries.FirstOrDefault(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase));
         if (entry is null)
         {
-            entry = new LocaleEntry { RegionId = regionId, Content = content };
+            entry = new LocaleEntry { RegionId = regionId };
             locale.Entries.Add(entry);
         }
-        else
-        {
-            entry.Content = content;
-        }
+        return entry;
+    }
+
+    private void SetRegionText(string regionId, string content)
+    {
+        GetOrCreateLocaleEntry(regionId).Content = content;
     }
 
     private PageLayout? GetOrCreateCurrentPageLayout()
@@ -822,13 +957,16 @@ public sealed class EditorWindow : Window
             {
                 Styles =
                 [
-                    new TextStyle { Id = "dialogue", FontSize = 32, MinFontSize = 14, MaxFontSize = 42, Color = "#111111", Uppercase = true },
-                    new TextStyle { Id = "caption", FontSize = 26, Color = "#111111", Italic = true },
-                    new TextStyle { Id = "sfx", FontSize = 72, Color = "#FF2200", StrokeColor = "#FFFFFF", StrokeWidth = 6, Bold = true, Uppercase = true }
+                    new TextStyle { Id = "dialogue", FontId = "comic-neue", FontSize = 32, MinFontSize = 14, MaxFontSize = 42, Color = "#111111", Uppercase = true },
+                    new TextStyle { Id = "caption", FontId = "patrick-hand", FontSize = 26, Color = "#111111", Italic = true },
+                    new TextStyle { Id = "sfx", FontId = "bangers", FontSize = 72, Color = "#FF2200", StrokeColor = "#FFFFFF", StrokeWidth = 6, Bold = true, Uppercase = true }
                 ],
                 Pages = [new PageLayout { PageId = "p001" }]
             }
         };
+        ComicFontCatalog.EnsureBuiltInFontEmbedded(pkg, "comic-neue");
+        ComicFontCatalog.EnsureBuiltInFontEmbedded(pkg, "patrick-hand");
+        ComicFontCatalog.EnsureBuiltInFontEmbedded(pkg, "bangers");
         pkg.Locales["it"] = new ComicLocale { Language = "it" };
         pkg.Pages["pages/001.webp"] = bytes;
         return pkg;

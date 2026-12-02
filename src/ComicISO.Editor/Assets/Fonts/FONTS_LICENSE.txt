@@ -1,0 +1,14 @@
+ComicISO Built-in Classic Comic Fonts — Licenses
+
+All bundled fonts in this directory are sourced from Google Fonts and distributed under open-source licenses allowing redistribution and embedding in .ciso archives:
+
+- Comic Neue (ComicNeue-Bold.ttf) — SIL Open Font License 1.1 (OFL)
+- Bangers (Bangers-Regular.ttf) — SIL Open Font License 1.1 (OFL)
+- Bungee (Bungee-Regular.ttf) — SIL Open Font License 1.1 (OFL)
+- Patrick Hand (PatrickHand-Regular.ttf) — SIL Open Font License 1.1 (OFL)
+- Architects Daughter (ArchitectsDaughter-Regular.ttf) — SIL Open Font License 1.1 (OFL)
+- Kalam (Kalam-Bold.ttf) — SIL Open Font License 1.1 (OFL)
+- Boogaloo (Boogaloo-Regular.ttf) — SIL Open Font License 1.1 (OFL)
+- Creepster (Creepster-Regular.ttf) — SIL Open Font License 1.1 (OFL)
+- Permanent Marker (PermanentMarker-Regular.ttf) — Apache License 2.0
+- Luckiest Guy (LuckiestGuy-Regular.ttf) — Apache License 2.0
