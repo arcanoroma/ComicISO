@@ -13,7 +13,7 @@ public sealed class RenderOptions
     public bool ShowRegionOutlines { get; set; }
 
     /// <summary>
-    /// When true, renders only the clean comic artwork without dynamic text (for instant before/after comparison).
+    /// When true, renders only the page artwork without localized layers.
     /// </summary>
     public bool HideText { get; set; }
 
@@ -32,6 +32,9 @@ public sealed class RenderOptions
     /// on the same page can be previewed in different languages simultaneously).
     /// </summary>
     public Func<string, LocaleEntry?>? ResolveLocaleEntry { get; set; }
+
+    /// <summary>Optional per-region displayed language for mixed-language Editor previews.</summary>
+    public Func<string, string>? ResolveLanguageCode { get; set; }
 }
 
 /// <summary>
@@ -132,7 +135,8 @@ public sealed class ComicPageRenderer
             if (!string.IsNullOrWhiteSpace(region.StyleId))
                 stylesById.TryGetValue(region.StyleId, out style);
 
-            RenderRegion(canvas, region, style ?? new TextStyle(), localeEntry, fontCache, options);
+            var displayedLanguage = options.ResolveLanguageCode?.Invoke(region.Id) ?? locale?.Language ?? string.Empty;
+            RenderRegion(canvas, region, style ?? new TextStyle(), localeEntry, displayedLanguage, fontCache, options);
         }
 
         canvas.Restore();
@@ -143,6 +147,7 @@ public sealed class ComicPageRenderer
         TextRegion region,
         TextStyle baseStyle,
         LocaleEntry? localeEntry,
+        string displayedLanguage,
         ComicFontCache fontCache,
         RenderOptions options)
     {
@@ -153,15 +158,19 @@ public sealed class ComicPageRenderer
         var rotation = (float)(localeEntry?.Rotation ?? region.Rotation);
         var offsetX = (float)(localeEntry?.OffsetX ?? 0);
         var offsetY = (float)(localeEntry?.OffsetY ?? 0);
+        var preservesOriginal = !string.IsNullOrWhiteSpace(region.OriginalLanguage);
+        var showLocalizedLayer = !preservesOriginal ||
+            (!string.Equals(displayedLanguage, region.OriginalLanguage, StringComparison.OrdinalIgnoreCase) &&
+             !string.IsNullOrWhiteSpace(localeEntry?.Content));
 
         canvas.Save();
-        if (offsetX != 0 || offsetY != 0)
+        if (!preservesOriginal && (offsetX != 0 || offsetY != 0))
             canvas.Translate(offsetX, offsetY);
 
         using var shapePath = ShapeGeometry.CreatePath(region.Shape);
 
         // Optional region background fill (never rotated — stays pinned to the bubble contour)
-        if (region.Background is not null)
+        if (showLocalizedLayer && region.Background is not null)
         {
             var bgColor = ParseColor(region.Background.Color, SKColors.White);
             var alpha = (byte)Math.Clamp(Math.Round(region.Background.Opacity * 255), 0, 255);
@@ -187,7 +196,7 @@ public sealed class ComicPageRenderer
             canvas.DrawPath(shapePath, outlinePaint);
         }
 
-        if (localeEntry is not null && !string.IsNullOrWhiteSpace(localeEntry.Content))
+        if (showLocalizedLayer && localeEntry is not null && !string.IsNullOrWhiteSpace(localeEntry.Content))
         {
             var fontId = localeEntry.FontId ?? baseStyle.FontId;
             var hasExplicitSize = localeEntry.FontSize is > 0;
@@ -222,6 +231,8 @@ public sealed class ComicPageRenderer
 
             // Rotate ONLY the text around the bubble center, never the contour
             canvas.Save();
+            if (preservesOriginal && (offsetX != 0 || offsetY != 0))
+                canvas.Translate(offsetX, offsetY);
             if (MathF.Abs(rotation) > 0.001f)
                 canvas.RotateDegrees(rotation, bounds.MidX, bounds.MidY);
 
@@ -388,6 +399,12 @@ public sealed class ComicPageRenderer
         };
 
         var defaultColor = ParseColor(style.Color, SKColors.Black);
+        if (!string.IsNullOrWhiteSpace(region.OriginalLanguage) && region.Background is not null)
+        {
+            var background = ParseColor(region.Background.Color, SKColors.White);
+            if (0.299 * background.Red + 0.587 * background.Green + 0.114 * background.Blue < 128)
+                defaultColor = SKColors.White;
+        }
         var hasStroke = !string.IsNullOrWhiteSpace(style.StrokeColor) && (style.StrokeWidth ?? 0) > 0;
         var strokeColor = hasStroke ? ParseColor(style.StrokeColor!, SKColors.White) : SKColors.Transparent;
         var strokeWidth = (float)(style.StrokeWidth ?? 0);

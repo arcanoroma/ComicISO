@@ -194,6 +194,8 @@ public static class ComicXmlSerializer
 
                     if (!string.IsNullOrWhiteSpace(r.StyleId))
                         regionEl.Add(new XAttribute("style", r.StyleId));
+                    if (!string.IsNullOrWhiteSpace(r.OriginalLanguage))
+                        regionEl.Add(new XAttribute("originalLanguage", r.OriginalLanguage));
 
                     regionEl.Add(SerializeShape(r.Shape));
 
@@ -270,6 +272,7 @@ public static class ComicXmlSerializer
                         Id = (string?)r.Attribute("id") ?? string.Empty,
                         Type = ParseEnum((string?)r.Attribute("type"), RegionType.Speech),
                         StyleId = (string?)r.Attribute("style"),
+                        OriginalLanguage = (string?)r.Attribute("originalLanguage"),
                         ZIndex = ParseInt((string?)r.Attribute("zIndex")) ?? 0,
                         Rotation = ParseDouble((string?)r.Attribute("rotation")) ?? 0,
                         AutoFit = ParseBool((string?)r.Attribute("autoFit")) ?? true,

@@ -110,6 +110,12 @@ public sealed class ComicArchiveReader : IDisposable
                 package.Fonts[font.File] = ReadEntryBytes(font.File);
         }
 
+        // Keep accompanying notices when the Editor opens and saves the comic again.
+        foreach (var entry in _archive.Entries.Where(entry =>
+                     entry.FullName.StartsWith("fonts/licenses/", StringComparison.OrdinalIgnoreCase) &&
+                     entry.FullName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)))
+            package.Fonts[entry.FullName] = ReadEntryBytes(entry.FullName);
+
         return package;
     }
 

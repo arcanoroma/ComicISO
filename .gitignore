@@ -29,3 +29,9 @@ Desktop.ini
 *.cb7
 *.cbt
 *.pdf
+
+# Native SDK build artifacts
+sdk/dist/
+sdk/**/__pycache__/
+*.obj
+*.exp

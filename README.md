@@ -15,6 +15,12 @@ Instead of keeping separate `.cbr`/`.cbz` archives for every language, a single 
 - **Better accessibility**: Enables font scaling, dyslexia-friendly font overrides, and future guided panel/TTS reading.
 - **Built for translators & creators**: Separate artwork cleaning from translation so translators never have to touch image editors.
 
+## Native C/C++ SDK and open specification
+
+Anyone can implement a reader using the public [`.ciso` 1.0 specification](docs/FORMAT_SPEC.md), or integrate the [MIT Windows x64 native SDK](sdk/README.md). It exposes four C functions from a C++ DLL: open, metadata read, render to a caller-owned BMP by page/language/resolution, and close. The shared renderer is compiled with Native AOT; a .NET runtime installation is not required. Ship the three runtime DLLs and accompanying notices together.
+
+See [SDK release downloads](https://github.com/arcanoroma/ComicISO/releases), [C/C++ API header](sdk/include/comiciso.h), and [example](sdk/examples/render.cpp). To build locally, use `./sdk/build.ps1`; SDK binaries and complete matching source are packaged with `./sdk/package.ps1`. The format documentation and SDK may be used independently of the GPL applications.
+
 ## Architecture
 
 Built with **.NET 10**, **Avalonia UI 12**, **SkiaSharp 4**, and **ONNX Runtime**:
@@ -70,4 +76,5 @@ Contributions are very welcome! Whether you want to help with the format specifi
 
 ## License
 
-This project is licensed under the **GNU General Public License v3.0** — see the [LICENSE](LICENSE) file for details.
+The Editor and Reader applications remain **GPL-3.0** — see [LICENSE](LICENSE). The [native SDK](sdk/README.md), [Format](src/ComicISO.Format/LICENSE), [Rendering](src/ComicISO.Rendering/LICENSE), and [format documentation](docs/LICENSE) are **MIT licensed**, including for commercial and closed-source readers. Third-party components and font/artwork content retain their own licenses.
+

@@ -74,6 +74,12 @@ public sealed class TextRegion
     public RegionShape Shape { get; set; } = new RectShape();
     public RegionPadding? Padding { get; set; }
     public RegionBackground? Background { get; set; }
+    /// <summary>
+    /// Language already lettered in the page artwork. Its locale entry is an editable
+    /// transcription; only other languages with non-empty text are rendered over the artwork.
+    /// Null retains the legacy clean-artwork rendering behavior.
+    /// </summary>
+    public string? OriginalLanguage { get; set; }
 }
 
 public abstract record RegionShape;
