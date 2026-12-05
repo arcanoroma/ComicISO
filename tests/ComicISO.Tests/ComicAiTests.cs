@@ -71,6 +71,10 @@ public class ComicAiTests
         using var font = new SKFont(SKTypeface.Default, 36);
         using var ink = new SKPaint { Color = SKColors.Black, IsAntialias = true };
         c.DrawText("CIAO MONDO!", 130, 170, SKTextAlign.Left, font, ink);
+        // A fixed, solid letter stroke keeps the point prompt independent of
+        // platform font metrics and antialiasing along the rendered text edges.
+        using var solidInk = new SKPaint { Color = SKColors.Black, IsAntialias = false };
+        c.DrawRect(new SKRect(490, 145, 496, 165), solidInk);
 
         // 2. Empty uniform light box WITHOUT any text inside (should be rejected)
         var emptyRect = new SKRect(80, 600, 420, 760);
@@ -94,7 +98,7 @@ public class ComicAiTests
 
         // Also verify SmartBubbleSegmenter traces the caption even when clicking directly on the black text!
         var segmenter = new SmartBubbleSegmenter();
-        var clicked = segmenter.SegmentAtPoint(bytes, new Point2D(160, 155));
+        var clicked = segmenter.SegmentAtPoint(bytes, new Point2D(492, 155));
         Assert.NotNull(clicked);
         Assert.IsType<RectShape>(clicked.Shape);
     }
