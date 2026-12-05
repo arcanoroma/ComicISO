@@ -9,9 +9,9 @@ namespace ComicISO.Tests;
 public class ComicFontTests
 {
     [Fact]
-    public void BuiltInFonts_AllTenLoadAsValidTypefaces()
+    public void BuiltInFonts_AllTwelveLoadAsValidTypefaces()
     {
-        Assert.Equal(10, ComicFontCatalog.BuiltInFonts.Count);
+        Assert.Equal(12, ComicFontCatalog.BuiltInFonts.Count);
 
         foreach (var font in ComicFontCatalog.BuiltInFonts)
         {
@@ -22,6 +22,47 @@ public class ComicFontTests
             using var tf = SKTypeface.FromData(SKData.CreateCopy(bytes));
             Assert.NotNull(tf);
         }
+    }
+
+    [Theory]
+    [InlineData("bad-comic", "Bad Comic", "BadComic-OFL.txt")]
+    [InlineData("balsamiq-sans", "Balsamiq Sans", "BalsamiqSans-OFL.txt")]
+    public void NewDialogueFonts_RenderAndRetainTheirLicensesAfterReopening(string fontId, string family, string licenseFile)
+    {
+        var package = new ComicPackage();
+        var font = ComicFontCatalog.EnsureBuiltInFontEmbedded(package, fontId);
+        ComicFontCatalog.EnsureBuiltInFontEmbedded(package, fontId);
+        Assert.Single(package.Manifest.Fonts);
+        var licensePath = $"fonts/licenses/{licenseFile}";
+        var licenseBytes = package.Fonts[licensePath];
+        var licenseText = System.Text.Encoding.UTF8.GetString(licenseBytes);
+        Assert.Contains("Copyright", licenseText);
+        Assert.Contains("SIL OPEN FONT LICENSE", licenseText);
+
+        using var stream = new MemoryStream();
+        ComicArchiveWriter.Save(package, stream);
+        stream.Position = 0;
+        using var reader = ComicArchiveReader.Open(stream, leaveOpen: true);
+        using var cache = ComicFontCache.FromReader(reader);
+        var typeface = cache.Resolve(fontId);
+        Assert.Equal(family, typeface.FamilyName);
+        using var skFont = new SKFont(typeface, 24);
+        Assert.True(skFont.ContainsGlyphs("È già qui: àèéìòù!"));
+        using var bitmap = new SKBitmap(400, 80);
+        using var canvas = new SKCanvas(bitmap);
+        canvas.Clear(SKColors.White);
+        using var ink = new SKPaint { Color = SKColors.Black, IsAntialias = true };
+        canvas.DrawText("È già qui: àèéìòù!", 10, 50, SKTextAlign.Left, skFont, ink);
+        Assert.Contains(bitmap.Pixels, pixel => pixel.Red < 128);
+
+        var reopened = reader.ToPackage();
+        Assert.Equal(licenseBytes, reopened.Fonts[licensePath]);
+        Assert.Equal(package.Fonts[font.File!], reopened.Fonts[font.File!]);
+        using var savedAgain = new MemoryStream();
+        ComicArchiveWriter.Save(reopened, savedAgain);
+        savedAgain.Position = 0;
+        using var secondReader = ComicArchiveReader.Open(savedAgain, leaveOpen: true);
+        Assert.Equal(licenseBytes, secondReader.ToPackage().Fonts[licensePath]);
     }
 
     [Fact]

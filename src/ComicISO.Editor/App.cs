@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
+using ComicISO.UI;
 
 namespace ComicISO.Editor;
 
@@ -9,8 +10,7 @@ public sealed class App : Application
 {
     public override void Initialize()
     {
-        Styles.Add(new FluentTheme());
-        RequestedThemeVariant = ThemeVariant.Dark;
+        StudioTheme.Install(this);
     }
 
     public override void OnFrameworkInitializationCompleted()

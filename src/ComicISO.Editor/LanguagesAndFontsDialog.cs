@@ -1,3 +1,4 @@
+﻿using ComicISO.UI;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -57,13 +58,13 @@ public sealed class LanguagesAndFontsDialog : Window
         MinWidth = 760;
         MinHeight = 520;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = new SolidColorBrush(Color.Parse("#1A1D24"));
+        Background = new SolidColorBrush(Color.Parse("#131D30"));
 
         // --- LEFT COLUMN: PROJECT LANGUAGES ---
         _langList = new ListBox
         {
-            Background = new SolidColorBrush(Color.Parse("#14171D")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
+            Background = new SolidColorBrush(Color.Parse("#101827")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#29374D")),
             BorderThickness = new Thickness(1)
         };
         _langList.SelectionChanged += (_, _) =>
@@ -76,7 +77,7 @@ public sealed class LanguagesAndFontsDialog : Window
         {
             Content = "+ Aggiungi Lingua",
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Background = new SolidColorBrush(Color.Parse("#2D6CDF")),
+            Background = new SolidColorBrush(Color.Parse("#547EE8")),
             Foreground = Brushes.White
         };
         addLangBtn.Click += async (_, _) => await AddLanguageAsync();
@@ -85,7 +86,7 @@ public sealed class LanguagesAndFontsDialog : Window
         {
             Content = "Elimina Lingua",
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Background = new SolidColorBrush(Color.Parse("#8C2D2D")),
+            Background = new SolidColorBrush(Color.Parse("#75445C")),
             Foreground = Brushes.White
         };
         _deleteLangBtn.Click += (_, _) => DeleteSelectedLanguage();
@@ -105,7 +106,7 @@ public sealed class LanguagesAndFontsDialog : Window
         };
 
         var leftDock = new DockPanel { Margin = new Thickness(0, 0, 14, 0) };
-        var leftTitle = new TextBlock { Text = "LINGUE DEL FUMETTO", FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = Brushes.Gray, Margin = new Thickness(0, 0, 0, 6) };
+        var leftTitle = new TextBlock { Text = "LINGUE DEL FUMETTO", FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = StudioTheme.Muted, Margin = new Thickness(0, 0, 0, 6) };
         DockPanel.SetDock(leftTitle, Dock.Top);
         DockPanel.SetDock(leftButtons, Dock.Bottom);
         leftDock.Children.Add(leftTitle);
@@ -176,7 +177,7 @@ public sealed class LanguagesAndFontsDialog : Window
             {
                 Text = rt.ToString(),
                 VerticalAlignment = LayoutVerticalAlignment.Center,
-                Foreground = Brushes.LightGray,
+                Foreground = StudioTheme.Secondary,
                 FontWeight = FontWeight.Medium
             };
             Grid.SetColumn(lbl, 0);
@@ -193,7 +194,7 @@ public sealed class LanguagesAndFontsDialog : Window
             Text = "ANTEPRIMA FONT",
             FontSize = 11,
             FontWeight = FontWeight.SemiBold,
-            Foreground = Brushes.Gray,
+            Foreground = StudioTheme.Muted,
             Margin = new Thickness(0, 12, 0, 4)
         };
 
@@ -206,8 +207,8 @@ public sealed class LanguagesAndFontsDialog : Window
 
         var previewBorder = new Border
         {
-            Background = new SolidColorBrush(Color.Parse("#111318")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#323846")),
+            Background = new SolidColorBrush(Color.Parse("#0F1829")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#34445E")),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(8),
@@ -241,7 +242,7 @@ public sealed class LanguagesAndFontsDialog : Window
         var closeBtn = new Button
         {
             Content = "Applica e Chiudi",
-            Background = new SolidColorBrush(Color.Parse("#2D6CDF")),
+            Background = new SolidColorBrush(Color.Parse("#547EE8")),
             Foreground = Brushes.White,
             Padding = new Thickness(16, 7)
         };
@@ -253,7 +254,7 @@ public sealed class LanguagesAndFontsDialog : Window
 
         var footer = new Border
         {
-            Background = new SolidColorBrush(Color.Parse("#222630")),
+            Background = new SolidColorBrush(Color.Parse("#192338")),
             Padding = new Thickness(16, 10),
             Child = new StackPanel
             {

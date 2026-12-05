@@ -1,25 +1,33 @@
-# ComicISO (`.ciso`)
+﻿# ComicISO (`.ciso`)
 
 An open, multilingual comic book container format and cross-platform **.NET 10** ecosystem (**Editor** + **Reader**) that separates artwork from localized dynamic text.
 
 Instead of keeping separate `.cbr`/`.cbz` archives for every language, a single `.ciso` file stores:
-- **Clean comic pages** (with speech bubble dialogues removed)
+- **Original comic pages**, including their untouched lettering
 - **Layout & bubble geometry** (`layout.xml`) in resolution-independent page coordinates
-- **Localized text layers** (`locales/*.xml`) for any number of languages
+- **Editable original transcriptions and translated text layers** (`locales/*.xml`) for any number of languages
 - **Embedded fonts** (`fonts/*.ttf`, `.otf`, `.woff2`) for accurate typography
+
+## Download desktop apps
+
+Download [ComicISO 1.0.0 — Editor and Reader](https://github.com/arcanoroma/ComicISO/releases/tag/v1.0.0). Separate packages are provided for Windows x64, Linux x64 and macOS (Intel and Apple Silicon), including the .NET runtime. Extract the full package before launching. The macOS bundles have ad-hoc signatures and are not notarized. See [release notes](docs/RELEASE_NOTES_1.0.0.md) for details.
 
 ## Why ComicISO?
 
 - **One file for all languages**: Add a new translation by dropping in a tiny XML file—no re-exporting hundreds of megabytes of images.
 - **Crisp vector text at any zoom**: Text is rendered dynamically on every screen size, from smartphones to 4K displays.
 - **Better accessibility**: Enables font scaling, dyslexia-friendly font overrides, and future guided panel/TTS reading.
-- **Built for translators & creators**: Separate artwork cleaning from translation so translators never have to touch image editors.
+- **Built for translators & creators**: Keep the original artwork intact and prepare translations without image editing. The Reader fills each translated contour with its sampled dominant color and draws the translated text in memory, immediately before displaying the page.
 
 ## Native C/C++ SDK and open specification
 
-Anyone can implement a reader using the public [`.ciso` 1.0 specification](docs/FORMAT_SPEC.md), or integrate the [MIT Windows x64 native SDK](sdk/README.md). It exposes four C functions from a C++ DLL: open, metadata read, render to a caller-owned BMP by page/language/resolution, and close. The shared renderer is compiled with Native AOT; a .NET runtime installation is not required. Ship the three runtime DLLs and accompanying notices together.
+Build an independent reader using the public [`.ciso` v1.0 specification](docs/FORMAT_SPEC.md), or integrate the [MIT native Windows x64 SDK](sdk/README.md). Its four functions open, read metadata, render an in-memory BMP at a chosen page/language/resolution, and close. See [SDK releases](https://github.com/arcanoroma/ComicISO/releases) for downloadable binaries when published.
 
-See [SDK release downloads](https://github.com/arcanoroma/ComicISO/releases), [C/C++ API header](sdk/include/comiciso.h), and [example](sdk/examples/render.cpp). To build locally, use `./sdk/build.ps1`; SDK binaries and complete matching source are packaged with `./sdk/package.ps1`. The format documentation and SDK may be used independently of the GPL applications.
+## Studio interface and navigation
+
+Editor and Reader share a dark Inter/Lucide interface, rounded panels, slate surfaces, blue/cyan/purple accents, acrylic where supported, and working close/minimize/maximize controls. The desktop window can be dragged by its header and resized at its edges.
+
+The Reader initially fits the complete page; the center footer button switches to full width. **Ctrl + mouse wheel** zooms the comic in both applications. At the bottom/top of a page, a few deliberate additional wheel ticks turn to the next page at its top or the previous page at its bottom. An edge indicator shows the resistance. The rest of the same wheel gesture is absorbed at that position: pause for at least 250 ms before scrolling again. This applies only to the comic viewport, leaving page cards and inspector scrolling independent.
 
 ## Architecture
 
@@ -33,6 +41,7 @@ ComicISO/
 │   ├── FORMAT_SPEC.md          # Full .ciso v1.0 format specification
 │   └── PLATFORMS.md            # Desktop, Android, iOS & WebAssembly build guide
 ├── src/
+│   ├── ComicISO.Demo/          # Bundled sample comic shared by Editor and Reader
 │   ├── ComicISO.Format/        # .ciso ZIP container & XML reader/writer
 │   ├── ComicISO.Rendering/     # Shared SkiaSharp page & dynamic text renderer
 │   ├── ComicISO.Import/        # CBZ, CBR, CB7, CBT, PDF & image importer + bubble cleaner
@@ -48,6 +57,8 @@ ComicISO/
 ```
 
 ## Documentation
+
+The Editor includes 12 comic fonts. **Bad Comic** and **Balsamiq Sans** are available under **Language → Languages & Fonts Manager...** alongside the existing fonts, for global or per-language presets. Both ship under SIL OFL 1.1; their full copyright and license notices accompany the app and travel inside `fonts/licenses/` in `.ciso` files, including after reopening and saving.
 
 - **Format Specification**: [docs/FORMAT_SPEC.md](docs/FORMAT_SPEC.md)
 - **Mobile & Web Build Guide**: [docs/PLATFORMS.md](docs/PLATFORMS.md)
@@ -68,7 +79,14 @@ dotnet run --project src/ComicISO.Reader.Desktop
 # Launch the Desktop Editor (Win / macOS / Linux)
 dotnet run --project src/ComicISO.Editor
 ```
-The Reader launches with a built-in 2-page demo comic in **Italiano, English, and Español** so you can try live language switching, font scaling, and region outlines immediately.
+Both applications include **Il segreto di Isla de la Muerte**, the 12-image Italian sample comic in [`demo/`](demo/README.md). The images are embedded in the application, ordered numerically from `1.jpg` to `12.jpg`, and kept in their original JPEG format.
+
+- **Editor**: When no file or pending session is being opened, the sample comic loads automatically. Use **File → Open Demo** to reload a fresh copy. Choose a dialogue page and use Magic Wand to trace a contour and transcribe its original text. The transcription remains editable without changing the original lettering. Click another language tag to prepare and preview its translation; use **File → Save .ciso...** to export your work.
+- **Reader**: The sample comic loads on launch and from **Demo**. Its Italian lettering is part of the images. The **Altre opzioni → Demo multilingua** menu item opens the original 2-page example in **Italiano, English, and Español** for live language switching, font scaling, and region outlines.
+
+In the Editor, **drag a page card in the left Pages panel** to change its reading order. A line marks the insertion point; hold the pointer near the top or bottom of the panel to scroll while dragging. The page numbers update automatically, while artwork, contours and translations stay attached to their page. Save the `.ciso` to retain the new order.
+
+The saved archive contains the original image bytes, contour geometry, sampled fill colors, transcriptions and translations. It never contains an image flattened with the translated text. Editor previews and Reader pages are composed on the fly in memory: original language shows the original artwork; a translated balloon gets a fill and the prepared text only while that language is displayed. Missing translations leave the original lettering visible. Existing clean-artwork comics remain supported.
 
 ## Contributing
 
@@ -76,5 +94,11 @@ Contributions are very welcome! Whether you want to help with the format specifi
 
 ## License
 
-The Editor and Reader applications remain **GPL-3.0** — see [LICENSE](LICENSE). The [native SDK](sdk/README.md), [Format](src/ComicISO.Format/LICENSE), [Rendering](src/ComicISO.Rendering/LICENSE), and [format documentation](docs/LICENSE) are **MIT licensed**, including for commercial and closed-source readers. Third-party components and font/artwork content retain their own licenses.
+The Editor and Reader applications are licensed under **GNU GPL v3.0** — see [LICENSE](LICENSE).
 
+The [native SDK](sdk/README.md), [ComicISO.Format](src/ComicISO.Format/LICENSE), [ComicISO.Rendering](src/ComicISO.Rendering/LICENSE), and [format documentation](docs/LICENSE) are **MIT licensed** and may be used in commercial and closed-source readers. Third-party components and embedded fonts retain their own licenses. Reading/writing this open format in an independent implementation does not require adopting the application's GPL license.
+
+
+## Building desktop release packages
+
+After the normal tests, use `python scripts/desktop_release.py --rid win-x64 --version 1.0.0` on the target operating system. Other supported RIDs are `linux-x64`, `osx-x64` and `osx-arm64`. The script publishes self-contained Editor/Reader builds, exercises each published executable with `--smoke-test`, bundles licenses and creates archives with SHA256 checksums. GitHub Actions performs the four native builds and publishes the release on a `v*` tag.

@@ -1,4 +1,6 @@
 using Avalonia;
+using Avalonia.Automation;
+using ComicISO.UI;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -26,7 +28,12 @@ public sealed class ReaderView : UserControl
     private readonly TextBlock _titleText;
     private readonly TextBlock _pageStatusText;
     private readonly Slider _fontScaleSlider;
-    private readonly CheckBox _outlinesCheck;
+    private readonly MenuItem _outlinesMenuItem;
+    private readonly ScrollViewer _pageViewport;
+    private readonly PageWheelNavigator _pageWheelNavigator;
+    private readonly Button _fitButton;
+    private bool _fitToPage = true;
+    private double _zoomFactor = 1;
 
     private ComicArchiveReader? _archiveReader;
     private int _currentPageIndex;
@@ -36,132 +43,166 @@ public sealed class ReaderView : UserControl
     public ReaderView(string? initialFilePath = null)
     {
         Focusable = true;
-        Background = new SolidColorBrush(Color.Parse("#181A1F"));
+        Background = Brushes.Transparent;
 
-        var openButton = new Button { Content = "Open .ciso" };
+        var openButton = new Button { Content = StudioIcon.Label("folder-open", "Apri .ciso", Brushes.White) };
+        openButton.Classes.Add("primary");
         openButton.Click += async (_, _) => await OpenFileAsync();
-
         var demoButton = new Button { Content = "Demo" };
+        demoButton.Classes.Add("quiet");
         demoButton.Click += (_, _) => LoadDemo();
 
-        var prevButton = new Button { Content = "◀ Prev" };
-        prevButton.Click += (_, _) => Navigate(-1);
-
-        var nextButton = new Button { Content = "Next ▶" };
-        nextButton.Click += (_, _) => Navigate(+1);
-
-        _languageCombo = new ComboBox { MinWidth = 140, PlaceholderText = "Language" };
+        _languageCombo = new ComboBox { MinWidth = 138, PlaceholderText = "Lingua" };
+        ToolTip.SetTip(_languageCombo, "Lingua di lettura");
         _languageCombo.SelectionChanged += (_, _) =>
         {
-            if (_suppressSelectionEvents)
-                return;
-
-            if (_languageCombo.SelectedItem is LanguageEntry lang)
+            if (!_suppressSelectionEvents && _languageCombo.SelectedItem is LanguageEntry language)
             {
-                _currentLanguage = lang.Code;
+                _currentLanguage = language.Code;
                 RenderCurrentPage();
             }
         };
-
-        _fontScaleSlider = new Slider
-        {
-            Minimum = 0.7,
-            Maximum = 1.5,
-            Value = 1.0,
-            Width = 110,
-            VerticalAlignment = LayoutVerticalAlignment.Center
-        };
-        _fontScaleSlider.PropertyChanged += (_, e) =>
-        {
-            if (e.Property == RangeBase.ValueProperty)
-                RenderCurrentPage();
-        };
-
-        _outlinesCheck = new CheckBox
-        {
-            Content = "Regions",
-            VerticalAlignment = LayoutVerticalAlignment.Center
-        };
-        _outlinesCheck.IsCheckedChanged += (_, _) => RenderCurrentPage();
+        _fontScaleSlider = new Slider { Minimum = .7, Maximum = 1.5, Value = 1, Width = 94, VerticalAlignment = LayoutVerticalAlignment.Center };
+        ToolTip.SetTip(_fontScaleSlider, "Dimensione del testo tradotto; la tavola originale resta invariata");
+        _fontScaleSlider.PropertyChanged += (_, e) => { if (e.Property == RangeBase.ValueProperty) RenderCurrentPage(); };
+        _outlinesMenuItem = new MenuItem { Header = "Mostra contorni", ToggleType = MenuItemToggleType.CheckBox };
+        _outlinesMenuItem.Click += (_, _) => RenderCurrentPage();
+        var textDemo = new MenuItem { Header = "Demo multilingua" };
+        textDemo.Click += (_, _) => LoadTextDemo();
+        var more = new Button { Content = StudioIcon.Create("ellipsis"), Width = 36, Padding = new Thickness(8) };
+        more.Classes.Add("quiet");
+        AutomationProperties.SetName(more, "Altre opzioni di lettura");
+        var menu = new ContextMenu { Items = { textDemo, new Separator(), _outlinesMenuItem } };
+        more.Click += (_, _) => menu.Open(more);
 
         _titleText = new TextBlock
         {
-            VerticalAlignment = LayoutVerticalAlignment.Center,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = Brushes.White,
-            Margin = new Thickness(8, 0)
+            FontSize = 18, FontWeight = FontWeight.SemiBold, Foreground = StudioTheme.Text,
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1
         };
-
-        _pageStatusText = new TextBlock
+        var titleStack = new StackPanel { Spacing = 6, VerticalAlignment = LayoutVerticalAlignment.Center, Children = { StudioTheme.Eyebrow("IL TUO FUMETTO"), _titleText } };
+        var actions = new StackPanel
         {
-            VerticalAlignment = LayoutVerticalAlignment.Center,
-            Foreground = Brushes.LightGray,
-            Margin = new Thickness(8, 0)
+            Orientation = Orientation.Horizontal, Spacing = 9, VerticalAlignment = LayoutVerticalAlignment.Center,
+            Children = { openButton, demoButton, _languageCombo, more }
         };
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"), ColumnSpacing = 20 };
+        header.Children.Add(titleStack);
+        Grid.SetColumn(actions, 1);
+        header.Children.Add(actions);
+        var headerFrame = StudioTheme.PanelFrame(header, new Thickness(0, 0, 0, 16));
+        headerFrame.Padding = new Thickness(20, 17);
 
-        var toolbar = new Border
-        {
-            Background = new SolidColorBrush(Color.Parse("#23262E")),
-            Padding = new Thickness(12, 8),
-            Child = new WrapPanel
-            {
-                Orientation = Orientation.Horizontal,
-                ItemSpacing = 8,
-                LineSpacing = 6,
-                Children =
-                {
-                    openButton,
-                    demoButton,
-                    _titleText,
-                    prevButton,
-                    _pageStatusText,
-                    nextButton,
-                    new TextBlock { Text = "Lang:", VerticalAlignment = LayoutVerticalAlignment.Center, Foreground = Brushes.LightGray, Margin = new Thickness(8, 0, 0, 0) },
-                    _languageCombo,
-                    new TextBlock { Text = "Text:", VerticalAlignment = LayoutVerticalAlignment.Center, Foreground = Brushes.LightGray, Margin = new Thickness(8, 0, 0, 0) },
-                    _fontScaleSlider,
-                    _outlinesCheck
-                }
-            }
-        };
-
-        _pageImage = new Image
-        {
-            Stretch = Stretch.Uniform,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = LayoutVerticalAlignment.Center
-        };
-
-        var viewer = new ScrollViewer
+        _pageImage = new Image { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = LayoutVerticalAlignment.Center };
+        _pageViewport = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = new Border
-            {
-                Padding = new Thickness(16),
-                Child = _pageImage
-            }
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = LayoutVerticalAlignment.Center,
+            Content = new Border { Padding = new Thickness(28), Child = _pageImage }
         };
+        _pageViewport.SizeChanged += (_, _) => UpdateDisplaySize();
+        _pageWheelNavigator = new PageWheelNavigator(_pageViewport, CanTurnPage, direction => Navigate(direction, fromWheel: true));
+        _pageViewport.AddHandler(PointerWheelChangedEvent, OnZoomWheel, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        var viewerFrame = StudioTheme.PanelFrame(new Grid { Children = { _pageViewport, _pageWheelNavigator.Hint } });
+        viewerFrame.Background = StudioTheme.Gradient("#0B1422", "#0C111D", "#171329");
 
-        var root = new DockPanel();
-        DockPanel.SetDock(toolbar, Dock.Top);
-        root.Children.Add(toolbar);
-        root.Children.Add(viewer);
-
-        Content = root;
-
-        KeyDown += (_, e) =>
+        _pageStatusText = new TextBlock { Foreground = StudioTheme.Text, FontSize = 13, FontWeight = FontWeight.Medium };
+        var pageBadge = new StackPanel { Spacing = 4, VerticalAlignment = LayoutVerticalAlignment.Center, Children = { StudioTheme.Eyebrow("PAGINA"), _pageStatusText } };
+        var prev = IconButton("chevron-left", "Pagina precedente");
+        var next = IconButton("chevron-right", "Pagina successiva");
+        prev.Click += (_, _) => Navigate(-1);
+        next.Click += (_, _) => Navigate(1);
+        _fitButton = IconButton("expand", "Adatta pagina / tutta larghezza");
+        _fitButton.Classes.Add("active");
+        _fitButton.Click += (_, _) =>
         {
-            if (e.Key == Key.Right || e.Key == Key.PageDown)
-                Navigate(+1);
-            else if (e.Key == Key.Left || e.Key == Key.PageUp)
-                Navigate(-1);
+            _fitToPage = !_fitToPage;
+            _zoomFactor = 1;
+            _fitButton.Classes.Set("active", _fitToPage);
+            UpdateDisplaySize();
         };
-
+        var navigation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { prev, _fitButton, next } };
+        var textSettings = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = LayoutVerticalAlignment.Center,
+            Children = { new TextBlock { Text = "Testo", FontSize = 11, Foreground = StudioTheme.Secondary, VerticalAlignment = LayoutVerticalAlignment.Center }, _fontScaleSlider }
+        };
+        var footer = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,*"), Margin = new Thickness(7, 16, 7, 0) };
+        footer.Children.Add(pageBadge);
+        Grid.SetColumn(navigation, 1);
+        footer.Children.Add(navigation);
+        Grid.SetColumn(textSettings, 2);
+        footer.Children.Add(textSettings);
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Margin = new Thickness(22) };
+        root.Children.Add(headerFrame);
+        Grid.SetRow(viewerFrame, 1);
+        root.Children.Add(viewerFrame);
+        Grid.SetRow(footer, 2);
+        root.Children.Add(footer);
+        Content = root;
+        SizeChanged += (_, _) =>
+        {
+            var narrow = Bounds.Width < 830;
+            Grid.SetColumn(actions, narrow ? 0 : 1);
+            Grid.SetRow(actions, narrow ? 1 : 0);
+            actions.Margin = narrow ? new Thickness(0, 15, 0, 0) : new Thickness(0);
+        };
+        DetachedFromVisualTree += (_, _) => { _pageWheelNavigator.Dispose(); _archiveReader?.Dispose(); };
+        KeyDown += async (_, e) =>
+        {
+            var rtl = _archiveReader?.Manifest.Metadata.ReadingDirection == ReadingDirection.Rtl;
+            if (e.Key == Key.PageDown) Navigate(1);
+            else if (e.Key == Key.PageUp) Navigate(-1);
+            else if (e.Key == Key.Right) Navigate(rtl ? -1 : 1);
+            else if (e.Key == Key.Left) Navigate(rtl ? 1 : -1);
+            else if (e.Key == Key.O && e.KeyModifiers.HasFlag(KeyModifiers.Control)) await OpenFileAsync();
+        };
         if (!string.IsNullOrWhiteSpace(initialFilePath) && File.Exists(initialFilePath))
             LoadFile(initialFilePath);
         else
             LoadDemo();
+    }
+
+    private static Button IconButton(string icon, string label)
+    {
+        var button = new Button { Content = StudioIcon.Create(icon), Width = 38, Height = 36, Padding = new Thickness(9) };
+        AutomationProperties.SetName(button, label);
+        ToolTip.SetTip(button, label);
+        return button;
+    }
+
+    private bool CanTurnPage(int direction) => _archiveReader is not null &&
+        _currentPageIndex + direction >= 0 && _currentPageIndex + direction < _archiveReader.Manifest.Pages.Count;
+
+    private void UpdateDisplaySize()
+    {
+        if (_archiveReader is null || _archiveReader.Manifest.Pages.Count == 0 || _pageViewport.Bounds.Width < 1 || _pageViewport.Bounds.Height < 1)
+            return;
+        var page = _archiveReader.Manifest.Pages[_currentPageIndex];
+        var ratio = (double)Math.Max(1, page.Width) / Math.Max(1, page.Height);
+        var availableWidth = Math.Max(120, _pageViewport.Bounds.Width - 64);
+        var availableHeight = Math.Max(120, _pageViewport.Bounds.Height - 64);
+        var width = _fitToPage ? Math.Min(availableWidth, availableHeight * ratio) : availableWidth;
+        _pageImage.Width = width * _zoomFactor;
+        _pageImage.Height = width * _zoomFactor / ratio;
+    }
+
+    private void OnZoomWheel(object? sender, PointerWheelEventArgs e)
+    {
+        if ((e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) == 0 || e.Delta.Y == 0)
+            return;
+        var old = _zoomFactor;
+        _zoomFactor = Math.Clamp(old * Math.Pow(1.15, Math.Clamp(e.Delta.Y, -3, 3)), .35, 6);
+        var pointer = e.GetPosition(_pageViewport);
+        var offset = _pageViewport.Offset;
+        UpdateDisplaySize();
+        _pageViewport.UpdateLayout();
+        var scale = _zoomFactor / old;
+        _pageViewport.Offset = new Vector(Math.Max(0, (offset.X + pointer.X) * scale - pointer.X), Math.Max(0, (offset.Y + pointer.Y) * scale - pointer.Y));
+        ToolTip.SetTip(_fitButton, $"Adatta pagina / tutta larghezza · zoom {Math.Round(_zoomFactor * 100)}% · Ctrl + rotella");
+        e.Handled = true;
     }
 
     public void LoadFile(string filePath)
@@ -173,6 +214,13 @@ public sealed class ReaderView : UserControl
     public void LoadDemo()
     {
         var stream = DemoComicBuilder.BuildDemoStream();
+        var reader = ComicArchiveReader.Open(stream, leaveOpen: false);
+        SetArchiveReader(reader);
+    }
+
+    public void LoadTextDemo()
+    {
+        var stream = DemoComicBuilder.BuildTextDemoStream();
         var reader = ComicArchiveReader.Open(stream, leaveOpen: false);
         SetArchiveReader(reader);
     }
@@ -210,6 +258,8 @@ public sealed class ReaderView : UserControl
         _archiveReader?.Dispose();
         _archiveReader = reader;
         _currentPageIndex = 0;
+        _pageWheelNavigator.Reset();
+        _pageViewport.Offset = default;
 
         _titleText.Text = string.IsNullOrWhiteSpace(reader.Manifest.Metadata.Title)
             ? "Untitled Comic"
@@ -236,18 +286,19 @@ public sealed class ReaderView : UserControl
         RenderCurrentPage();
     }
 
-    private void Navigate(int delta)
+    private void Navigate(int delta, bool fromWheel = false)
     {
         if (_archiveReader is null || _archiveReader.Manifest.Pages.Count == 0)
             return;
 
-        var dir = _archiveReader.Manifest.Metadata.ReadingDirection == ReadingDirection.Rtl ? -delta : delta;
-        var next = Math.Clamp(_currentPageIndex + dir, 0, _archiveReader.Manifest.Pages.Count - 1);
+        var next = Math.Clamp(_currentPageIndex + delta, 0, _archiveReader.Manifest.Pages.Count - 1);
         if (next == _currentPageIndex)
             return;
 
         _currentPageIndex = next;
+        _pageWheelNavigator.Reset();
         RenderCurrentPage();
+        if (!fromWheel) _pageViewport.Offset = default;
     }
 
     private void RenderCurrentPage()
@@ -264,7 +315,7 @@ public sealed class ReaderView : UserControl
         var options = new ComicRenderOptions
         {
             FontScale = _fontScaleSlider.Value,
-            ShowRegionOutlines = _outlinesCheck.IsChecked == true
+            ShowRegionOutlines = _outlinesMenuItem.IsChecked
         };
 
         using var skBitmap = _renderer.RenderPageToBitmap(_archiveReader, page.Id, _currentLanguage, targetWidth: 1100, options: options);
@@ -275,5 +326,6 @@ public sealed class ReaderView : UserControl
         var previous = _pageImage.Source as IDisposable;
         _pageImage.Source = new Bitmap(pngStream);
         previous?.Dispose();
+        UpdateDisplaySize();
     }
 }

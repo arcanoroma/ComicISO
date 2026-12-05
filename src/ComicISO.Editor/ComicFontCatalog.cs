@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Text.RegularExpressions;
 using ComicISO.Format;
 using ComicISO.Format.Models;
@@ -11,37 +11,42 @@ public sealed record BuiltInComicFont(
     string DisplayName,
     string Category,
     string FileName,
-    string License);
+    string License,
+    string? LicenseFileName = null);
 
 /// <summary>
-/// Manages the 10 built-in open-source classic comic fonts shipped with ComicISO Editor
+/// Manages the built-in open-source comic fonts shipped with ComicISO Editor
 /// and handles importing custom .ttf/.otf/.woff2 fonts for embedding into .ciso packages.
 /// </summary>
 public static partial class ComicFontCatalog
 {
     public static IReadOnlyList<BuiltInComicFont> BuiltInFonts { get; } =
     [
-        new("comic-neue",          "Comic Neue",          "Dialogue", "ComicNeue-Bold.ttf",          "SIL OFL 1.1"),
-        new("patrick-hand",        "Patrick Hand",        "Dialogue", "PatrickHand-Regular.ttf",     "SIL OFL 1.1"),
-        new("architects-daughter", "Architects Daughter", "Dialogue", "ArchitectsDaughter-Regular.ttf", "SIL OFL 1.1"),
-        new("kalam",               "Kalam",               "Thought",  "Kalam-Bold.ttf",              "SIL OFL 1.1"),
-        new("boogaloo",            "Boogaloo",            "Cartoon",  "Boogaloo-Regular.ttf",        "SIL OFL 1.1"),
-        new("bangers",             "Bangers",             "SFX",      "Bangers-Regular.ttf",         "SIL OFL 1.1"),
-        new("bungee",              "Bungee",              "SFX",      "Bungee-Regular.ttf",          "SIL OFL 1.1"),
-        new("permanent-marker",    "Permanent Marker",    "Shout",    "PermanentMarker-Regular.ttf", "Apache 2.0"),
-        new("luckiest-guy",        "Luckiest Guy",        "Title",    "LuckiestGuy-Regular.ttf",     "Apache 2.0"),
-        new("creepster",           "Creepster",           "Horror",   "Creepster-Regular.ttf",       "SIL OFL 1.1")
+        new("comic-neue",          "Comic Neue",          "Dialogue", "ComicNeue-Bold.ttf",          "SIL OFL 1.1", "ComicNeue-OFL.txt"),
+        new("bad-comic",           "Bad Comic",           "Dialogue", "BadComic-Regular.ttf",        "SIL OFL 1.1", "BadComic-OFL.txt"),
+        new("balsamiq-sans",       "Balsamiq Sans",       "Dialogue", "BalsamiqSans-Regular.ttf",    "SIL OFL 1.1", "BalsamiqSans-OFL.txt"),
+        new("patrick-hand",        "Patrick Hand",        "Dialogue", "PatrickHand-Regular.ttf",     "SIL OFL 1.1", "PatrickHand-OFL.txt"),
+        new("architects-daughter", "Architects Daughter", "Dialogue", "ArchitectsDaughter-Regular.ttf", "SIL OFL 1.1", "ArchitectsDaughter-OFL.txt"),
+        new("kalam",               "Kalam",               "Thought",  "Kalam-Bold.ttf",              "SIL OFL 1.1", "Kalam-OFL.txt"),
+        new("boogaloo",            "Boogaloo",            "Cartoon",  "Boogaloo-Regular.ttf",        "SIL OFL 1.1", "Boogaloo-OFL.txt"),
+        new("bangers",             "Bangers",             "SFX",      "Bangers-Regular.ttf",         "SIL OFL 1.1", "Bangers-OFL.txt"),
+        new("bungee",              "Bungee",              "SFX",      "Bungee-Regular.ttf",          "SIL OFL 1.1", "Bungee-OFL.txt"),
+        new("permanent-marker",    "Permanent Marker",    "Shout",    "PermanentMarker-Regular.ttf", "Apache 2.0", "PermanentMarker-LICENSE.txt"),
+        new("luckiest-guy",        "Luckiest Guy",        "Title",    "LuckiestGuy-Regular.ttf",     "Apache 2.0", "LuckiestGuy-LICENSE.txt"),
+        new("creepster",           "Creepster",           "Horror",   "Creepster-Regular.ttf",       "SIL OFL 1.1", "Creepster-OFL.txt")
     ];
 
     public static byte[]? LoadBuiltInFontBytes(string builtInFontId)
     {
         var font = BuiltInFonts.FirstOrDefault(f => string.Equals(f.Id, builtInFontId, StringComparison.OrdinalIgnoreCase));
-        if (font is null)
-            return null;
+        return font is null ? null : LoadEmbeddedResourceBytes(font.FileName);
+    }
 
+    private static byte[]? LoadEmbeddedResourceBytes(string fileName)
+    {
         var assembly = Assembly.GetExecutingAssembly();
         var resourceName = assembly.GetManifestResourceNames()
-            .FirstOrDefault(n => n.EndsWith("." + font.FileName, StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(n => n.EndsWith("." + fileName, StringComparison.OrdinalIgnoreCase));
 
         if (resourceName is null)
             return null;
@@ -74,6 +79,13 @@ public static partial class ComicFontCatalog
             var bytes = LoadBuiltInFontBytes(builtIn.Id)
                 ?? throw new InvalidOperationException($"Embedded font resource '{builtIn.FileName}' could not be loaded.");
             package.Fonts[archivePath] = bytes;
+        }
+
+        if (builtIn.LicenseFileName is not null)
+        {
+            var licenseBytes = LoadEmbeddedResourceBytes(builtIn.LicenseFileName)
+                ?? throw new InvalidOperationException($"Embedded font license '{builtIn.LicenseFileName}' could not be loaded.");
+            package.Fonts[$"fonts/licenses/{builtIn.LicenseFileName}"] = licenseBytes;
         }
 
         if (existing is not null)

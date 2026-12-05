@@ -1,3 +1,4 @@
+using ComicISO.Demo;
 using ComicISO.Format;
 using ComicISO.Format.Models;
 using SkiaSharp;
@@ -5,12 +6,19 @@ using SkiaSharp;
 namespace ComicISO.Reader.Core;
 
 /// <summary>
-/// Generates a self-contained 2-page multilingual demo .ciso archive in memory
-/// so users can test live language switching immediately on first launch.
+/// Builds the bundled sample comic and a separate multilingual text demonstration.
 /// </summary>
 public static class DemoComicBuilder
 {
     public static MemoryStream BuildDemoStream()
+    {
+        var stream = new MemoryStream();
+        ComicArchiveWriter.Save(SampleComicBuilder.BuildPackage(), stream);
+        stream.Position = 0;
+        return stream;
+    }
+
+    public static MemoryStream BuildTextDemoStream()
     {
         var package = new ComicPackage
         {

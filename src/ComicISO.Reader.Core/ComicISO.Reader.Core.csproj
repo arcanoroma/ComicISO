@@ -1,6 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <ProjectReference Include="..\ComicISO.UI\ComicISO.UI.csproj" />
+    <ProjectReference Include="..\ComicISO.Demo\ComicISO.Demo.csproj" />
     <ProjectReference Include="..\ComicISO.Format\ComicISO.Format.csproj" />
     <ProjectReference Include="..\ComicISO.Rendering\ComicISO.Rendering.csproj" />
   </ItemGroup>

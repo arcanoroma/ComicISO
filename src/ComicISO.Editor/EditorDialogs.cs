@@ -1,3 +1,4 @@
+﻿using ComicISO.UI;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -35,7 +36,7 @@ public static class EditorDialogs
             FontSize = 13
         };
 
-        var resumeBtn = new Button { Content = "Riprendi progetto", Background = new SolidColorBrush(Color.Parse("#2D6CDF")), Foreground = Brushes.White };
+        var resumeBtn = new Button { Content = "Riprendi progetto", Background = new SolidColorBrush(Color.Parse("#547EE8")), Foreground = Brushes.White };
         resumeBtn.Click += (_, _) => { result = true; dlg.Close(); };
 
         var discardBtn = new Button { Content = "Scarta e inizia nuovo" };
@@ -63,10 +64,10 @@ public static class EditorDialogs
         var cancelBtn = new Button { Content = "Annulla" };
         cancelBtn.Click += (_, _) => { decision = CloseDecision.Cancel; dlg.Close(); };
 
-        var discardBtn = new Button { Content = "Scarta ed esci", Background = new SolidColorBrush(Color.Parse("#A83232")), Foreground = Brushes.White };
+        var discardBtn = new Button { Content = "Scarta ed esci", Background = new SolidColorBrush(Color.Parse("#75445C")), Foreground = Brushes.White };
         discardBtn.Click += (_, _) => { decision = CloseDecision.DiscardAndExit; dlg.Close(); };
 
-        var keepBtn = new Button { Content = "Mantieni progetto", Background = new SolidColorBrush(Color.Parse("#2D6CDF")), Foreground = Brushes.White };
+        var keepBtn = new Button { Content = "Mantieni progetto", Background = new SolidColorBrush(Color.Parse("#547EE8")), Foreground = Brushes.White };
         keepBtn.Click += (_, _) => { decision = CloseDecision.KeepPending; dlg.Close(); };
 
         dlg.Content = BuildDialogLayout(msg, cancelBtn, discardBtn, keepBtn);
@@ -124,7 +125,7 @@ public static class EditorDialogs
         var cancelBtn = new Button { Content = "Annulla" };
         cancelBtn.Click += (_, _) => dlg.Close();
 
-        var okBtn = new Button { Content = "Conferma", Background = new SolidColorBrush(Color.Parse("#2D6CDF")), Foreground = Brushes.White };
+        var okBtn = new Button { Content = "Conferma", Background = new SolidColorBrush(Color.Parse("#547EE8")), Foreground = Brushes.White };
         okBtn.Click += (_, _) =>
         {
             var custom = (customBox.Text ?? string.Empty).Trim().ToLowerInvariant();
@@ -157,9 +158,9 @@ public static class EditorDialogs
             Spacing = 8,
             Children =
             {
-                new TextBlock { Text = "Codice lingua (BCP-47):", Foreground = Brushes.LightGray, FontSize = 12 },
+                new TextBlock { Text = "Codice lingua (BCP-47):", Foreground = StudioTheme.Secondary, FontSize = 12 },
                 codeBox,
-                new TextBlock { Text = "Nome visualizzato (opzionale):", Foreground = Brushes.LightGray, FontSize = 12 },
+                new TextBlock { Text = "Nome visualizzato (opzionale):", Foreground = StudioTheme.Secondary, FontSize = 12 },
                 nameBox
             }
         };
@@ -167,7 +168,7 @@ public static class EditorDialogs
         var cancelBtn = new Button { Content = "Annulla" };
         cancelBtn.Click += (_, _) => dlg.Close();
 
-        var okBtn = new Button { Content = "Aggiungi", Background = new SolidColorBrush(Color.Parse("#2D6CDF")), Foreground = Brushes.White };
+        var okBtn = new Button { Content = "Aggiungi", Background = new SolidColorBrush(Color.Parse("#547EE8")), Foreground = Brushes.White };
         okBtn.Click += (_, _) =>
         {
             var code = (codeBox.Text ?? string.Empty).Trim().ToLowerInvariant();
@@ -210,7 +211,7 @@ public static class EditorDialogs
         {
             Text = "Associa un font predefinito a ciascun tipo di bolla (la grandezza rimane dinamica per ogni contorno):",
             TextWrapping = TextWrapping.Wrap,
-            Foreground = Brushes.LightGray,
+            Foreground = StudioTheme.Secondary,
             FontSize = 12,
             Margin = new Thickness(0, 0, 0, 6)
         });
@@ -240,7 +241,7 @@ public static class EditorDialogs
         var cancelBtn = new Button { Content = "Annulla" };
         cancelBtn.Click += (_, _) => dlg.Close();
 
-        var saveBtn = new Button { Content = "Salva Preset", Background = new SolidColorBrush(Color.Parse("#2D6CDF")), Foreground = Brushes.White };
+        var saveBtn = new Button { Content = "Salva Preset", Background = new SolidColorBrush(Color.Parse("#547EE8")), Foreground = Brushes.White };
         saveBtn.Click += (_, _) =>
         {
             foreach (var (rt, combo) in combos)
@@ -280,7 +281,7 @@ public static class EditorDialogs
         {
             Text = "• FreeMyMemory: pronto subito senza API key.\n• OpenAiCompatible: perfetto per Ollama locale o OpenAI/Gemini (dialoghi naturali).\n• DeepL: altissima qualità su lingue europee.",
             TextWrapping = TextWrapping.Wrap,
-            Foreground = Brushes.Gray,
+            Foreground = StudioTheme.Muted,
             FontSize = 11
         };
 
@@ -289,15 +290,15 @@ public static class EditorDialogs
             Spacing = 7,
             Children =
             {
-                new TextBlock { Text = "Provider di traduzione:", Foreground = Brushes.LightGray, FontSize = 12 },
+                new TextBlock { Text = "Provider di traduzione:", Foreground = StudioTheme.Secondary, FontSize = 12 },
                 providerCombo,
-                new TextBlock { Text = "Lingua sorgente predefinita (BCP-47):", Foreground = Brushes.LightGray, FontSize = 12 },
+                new TextBlock { Text = "Lingua sorgente predefinita (BCP-47):", Foreground = StudioTheme.Secondary, FontSize = 12 },
                 sourceLangBox,
-                new TextBlock { Text = "Endpoint URL (per OpenAI / Ollama / Gemini):", Foreground = Brushes.LightGray, FontSize = 12 },
+                new TextBlock { Text = "Endpoint URL (per OpenAI / Ollama / Gemini):", Foreground = StudioTheme.Secondary, FontSize = 12 },
                 endpointBox,
-                new TextBlock { Text = "Modello LLM (per OpenAI / Ollama / Gemini):", Foreground = Brushes.LightGray, FontSize = 12 },
+                new TextBlock { Text = "Modello LLM (per OpenAI / Ollama / Gemini):", Foreground = StudioTheme.Secondary, FontSize = 12 },
                 modelBox,
-                new TextBlock { Text = "API Key (DeepL / OpenAI / Gemini):", Foreground = Brushes.LightGray, FontSize = 12 },
+                new TextBlock { Text = "API Key (DeepL / OpenAI / Gemini):", Foreground = StudioTheme.Secondary, FontSize = 12 },
                 apiKeyBox,
                 deepLFreeCheck,
                 hintText
@@ -307,7 +308,7 @@ public static class EditorDialogs
         var cancelBtn = new Button { Content = "Annulla" };
         cancelBtn.Click += (_, _) => dlg.Close();
 
-        var saveBtn = new Button { Content = "Salva", Background = new SolidColorBrush(Color.Parse("#2D6CDF")), Foreground = Brushes.White };
+        var saveBtn = new Button { Content = "Salva", Background = new SolidColorBrush(Color.Parse("#547EE8")), Foreground = Brushes.White };
         saveBtn.Click += (_, _) =>
         {
             if (providerCombo.SelectedItem is TranslationProviderKind kind)
@@ -334,7 +335,7 @@ public static class EditorDialogs
         Height = height,
         CanResize = false,
         WindowStartupLocation = WindowStartupLocation.CenterOwner,
-        Background = new SolidColorBrush(Color.Parse("#1E2128"))
+        Background = new SolidColorBrush(Color.Parse("#131D30"))
     };
 
     private static Control BuildDialogLayout(Control body, params Button[] buttons)

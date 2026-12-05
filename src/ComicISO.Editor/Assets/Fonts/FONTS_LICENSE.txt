@@ -1,6 +1,6 @@
 ComicISO Built-in Classic Comic Fonts — Licenses
 
-All bundled fonts in this directory are sourced from Google Fonts and distributed under open-source licenses allowing redistribution and embedding in .ciso archives:
+All bundled fonts in this directory are distributed under open-source licenses allowing redistribution and embedding in .ciso archives:
 
 - Comic Neue (ComicNeue-Bold.ttf) — SIL Open Font License 1.1 (OFL)
 - Bangers (Bangers-Regular.ttf) — SIL Open Font License 1.1 (OFL)
@@ -12,3 +12,23 @@ All bundled fonts in this directory are sourced from Google Fonts and distribute
 - Creepster (Creepster-Regular.ttf) — SIL Open Font License 1.1 (OFL)
 - Permanent Marker (PermanentMarker-Regular.ttf) — Apache License 2.0
 - Luckiest Guy (LuckiestGuy-Regular.ttf) — Apache License 2.0
+
+New dialogue fonts:
+
+- Bad Comic (BadComic-Regular.ttf) — SIL Open Font License 1.1 (OFL)
+  Copyright 2020-2024 GGBotNet, with Reserved Font Name "Bad Comic".
+  Source: https://www.dafont.com/bad-comic.font
+  Author: https://ggbot.itch.io/bad-comic-font
+  Full license: BadComic-OFL.txt (included unchanged from the font package).
+- Balsamiq Sans (BalsamiqSans-Regular.ttf) — SIL Open Font License 1.1 (OFL)
+  Copyright 2011 The Balsamiq Sans Project Authors.
+  Source: https://github.com/google/fonts/tree/main/ofl/balsamiqsans
+  Author: https://github.com/balsamiq/balsamiqsans
+  Full license: BalsamiqSans-OFL.txt (included unchanged from Google Fonts).
+
+The original ten fonts above are sourced from Google Fonts. The two additional
+license files are included in the application output and embedded in .ciso
+archives under fonts/licenses/ whenever the corresponding font is selected.
+
+Full OFL/Apache notices for all twelve fonts accompany the app and are included
+in fonts/licenses/ whenever a built-in font is embedded into a .ciso archive.

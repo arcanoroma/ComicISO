@@ -1,12 +1,14 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/ComicISO.AI/ComicISO.AI.csproj" />
+    <Project Path="src/ComicISO.Demo/ComicISO.Demo.csproj" />
     <Project Path="src/ComicISO.Editor/ComicISO.Editor.csproj" />
     <Project Path="src/ComicISO.Format/ComicISO.Format.csproj" />
     <Project Path="src/ComicISO.Import/ComicISO.Import.csproj" />
     <Project Path="src/ComicISO.Reader.Core/ComicISO.Reader.Core.csproj" />
     <Project Path="src/ComicISO.Reader.Desktop/ComicISO.Reader.Desktop.csproj" />
     <Project Path="src/ComicISO.Rendering/ComicISO.Rendering.csproj" />
+    <Project Path="src/ComicISO.UI/ComicISO.UI.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/ComicISO.Tests/ComicISO.Tests.csproj" />

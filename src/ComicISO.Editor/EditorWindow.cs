@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
@@ -11,7 +11,9 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using ComicISO.UI;
 using ComicISO.AI;
+using ComicISO.Demo;
 using ComicISO.Format;
 using ComicISO.Format.Models;
 using ComicISO.Import;
@@ -22,6 +24,8 @@ using LayoutVerticalAlignment = Avalonia.Layout.VerticalAlignment;
 
 namespace ComicISO.Editor;
 
+public enum EditorOperationPhase { None, TracingContour, RunningOcr, Translating }
+
 public enum EditorTool
 {
     MagicWand,
@@ -31,7 +35,6 @@ public enum EditorTool
 public sealed class EditorWindow : Window
 {
     private readonly ComicPageRenderer _renderer = new();
-    private readonly IInpaintingProvider _bubbleCleaner = new SmartFillBubbleCleaner();
     private readonly IOcrProvider _ocrProvider = new TesseractOcrProvider();
     private readonly IPointBubbleSegmenter _pointSegmenter = new SmartBubbleSegmenter();
     private readonly SemaphoreSlim _operationGate = new(1, 1);
@@ -45,12 +48,15 @@ public sealed class EditorWindow : Window
 
     // Navigation & Canvas
     private readonly ListBox _pagesList;
+    private readonly PageCardDragDrop _pageCardDragDrop;
     private readonly ListBox _regionsList;
     private readonly TextBlock _activeLangBadge;
     private readonly TextBlock _statusText;
     private readonly ProgressBar _progressBar;
     private readonly Image _canvasImage;
     private readonly Grid _canvasHost;
+    private readonly ScrollViewer _canvasViewport;
+    private readonly PageWheelNavigator _pageWheelNavigator;
     private readonly RegionOverlayControl _regionOverlay;
     private readonly Slider _zoomSlider;
     private readonly Button _zoomResetBtn;
@@ -59,19 +65,9 @@ public sealed class EditorWindow : Window
     private double _baseCanvasHeight = 1100;
     private double _zoomFactor = 1.0;
 
-    private sealed class PageCardItem : IDisposable
-    {
-        public required int PageNumber { get; init; }
-        public required string PageId { get; init; }
-        public Bitmap? Thumbnail { get; init; }
-        public void Dispose() => Thumbnail?.Dispose();
-    }
-
     private readonly ObservableCollection<PageCardItem> _pageCards = [];
 
     // Right Inspector controls (focused exclusively on Contours + Localized Text)
-    private readonly TextBox _regionIdBox;
-    private readonly Button _renameRegionIdBtn;
     private readonly ComboBox _regionLangCombo;
     private readonly ComboBox _regionTypeCombo;
     private readonly Slider _fontSizeSlider;
@@ -79,16 +75,16 @@ public sealed class EditorWindow : Window
     private readonly Slider _rotationSlider;
     private readonly TextBox _rotationBox;
     private readonly CheckBox _autoFitCheck;
+    private readonly TextBlock _regionTextLabel;
     private readonly TextBox _regionTextBox;
     private readonly Button _translateBubbleBtn;
-    private readonly Button _ocrAndCleanBtn;
-    private readonly Button _cleanBubbleBtn;
+    private readonly Button _ocrBtn;
+    private readonly Button _refreshBackgroundBtn;
     private readonly Button _deleteRegionBtn;
 
     // Document & non-destructive editing state
     private ComicPackage _package = CreateBlankPackage();
     private Dictionary<string, byte[]> _originalPages = new(StringComparer.OrdinalIgnoreCase);
-    private HashSet<string> _cleanedRegionIds = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, string> _regionDisplayLanguages = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<RegionType, string> _typeFontPresets = EditorSessionManager.CreateDefaultTypeFontPresets();
     private Dictionary<string, Dictionary<RegionType, string>> _languageFontPresets = new(StringComparer.OrdinalIgnoreCase);
@@ -107,30 +103,36 @@ public sealed class EditorWindow : Window
     private readonly List<PenAnchor> _penAnchors = [];
     private bool _isDraggingPenHandle;
 
-    private static readonly IBrush ActiveToolBrush = new SolidColorBrush(Color.Parse("#2D6CDF"));
-    private static readonly IBrush IdleToolBrush = new SolidColorBrush(Color.Parse("#262A34"));
-    private static readonly IBrush ActiveBorderBrush = new SolidColorBrush(Color.Parse("#5A93FF"));
-    private static readonly IBrush IdleBorderBrush = new SolidColorBrush(Color.Parse("#343946"));
+    private static readonly IBrush ActiveToolBrush = StudioTheme.AccentGradient;
+    private static readonly IBrush IdleToolBrush = new SolidColorBrush(Color.Parse("#1C2940"));
+    private static readonly IBrush ActiveBorderBrush = new SolidColorBrush(Color.Parse("#8BB5F9"));
+    private static readonly IBrush IdleBorderBrush = new SolidColorBrush(Color.Parse("#34445E"));
     private static readonly IBrush ActiveIconForeground = Brushes.White;
-    private static readonly IBrush IdleIconForeground = new SolidColorBrush(Color.Parse("#C5CDDF"));
+    private static readonly IBrush IdleIconForeground = new SolidColorBrush(Color.Parse("#ADBEDB"));
 
     private readonly Cursor _magicWandCursor = EditorIcons.CreateMagicWandCursor();
     private readonly Cursor _crossCursor = new(StandardCursorType.Cross);
     private readonly Cursor _arrowCursor = new(StandardCursorType.Arrow);
-    private readonly Cursor _hiddenCursor = new(StandardCursorType.None);
+    private readonly Cursor _waitCursor = new(StandardCursorType.Wait);
+    private EditorOperationPhase _pointerPhase;
 
     public EditorWindow(string? initialPath = null)
     {
         _initialCliPath = initialPath;
 
         Title = "ComicISO Editor";
-        Width = 1400;
-        Height = 900;
-        Background = new SolidColorBrush(Color.Parse("#16181D"));
+        Width = 1500;
+        Height = 960;
+        MinWidth = 1120;
+        MinHeight = 760;
+        Background = new SolidColorBrush(Color.Parse("#101725"));
 
         // --- TOP MENU BAR (File / Language / Presets) ---
         var fileNewItem = new MenuItem { Header = "_New Project..." };
         fileNewItem.Click += async (_, _) => await StartNewProjectInteractiveAsync();
+
+        var fileDemoItem = new MenuItem { Header = "Open _Demo" };
+        fileDemoItem.Click += async (_, _) => await LoadDemoAsync();
 
         var fileImportItem = new MenuItem { Header = "_Import (CBZ / CBR / PDF / Images)..." };
         fileImportItem.Click += async (_, _) => await ImportSourceAsync();
@@ -150,6 +152,7 @@ public sealed class EditorWindow : Window
             Items =
             {
                 fileNewItem,
+                fileDemoItem,
                 new Separator(),
                 fileImportItem,
                 fileOpenItem,
@@ -163,14 +166,14 @@ public sealed class EditorWindow : Window
 
         var mainMenu = new Menu
         {
-            Background = new SolidColorBrush(Color.Parse("#1F222A")),
+            Background = new SolidColorBrush(Color.Parse("#101725")),
             Items = { fileMenu, _languageMenu }
         };
 
         _activeLangBadge = new TextBlock
         {
             VerticalAlignment = LayoutVerticalAlignment.Center,
-            Foreground = new SolidColorBrush(Color.Parse("#8AB4F8")),
+            Foreground = new SolidColorBrush(Color.Parse("#7DDDEE")),
             FontSize = 12,
             FontWeight = FontWeight.SemiBold,
             Margin = new Thickness(0, 0, 14, 0)
@@ -178,7 +181,7 @@ public sealed class EditorWindow : Window
 
         var menuDock = new DockPanel
         {
-            Background = new SolidColorBrush(Color.Parse("#1F222A"))
+            Background = new SolidColorBrush(Color.Parse("#101725"))
         };
         DockPanel.SetDock(_activeLangBadge, Dock.Right);
         menuDock.Children.Add(_activeLangBadge);
@@ -187,7 +190,7 @@ public sealed class EditorWindow : Window
         // --- PHOTOSHOP-STYLE LEFT SQUARE ICON TOOLBAR ---
         _magicWandBtn = CreateSquareToolButton(
             EditorIcons.MagicWand,
-            "Magic Wand — Click an empty bubble to trace contour + OCR + translate; click an existing contour to select it",
+            "Magic Wand — Click inside a bubble to trace its contour and transcribe the original text; click a contour to select it",
             () => SetActiveTool(EditorTool.MagicWand));
 
         _penToolBtn = CreateSquareToolButton(
@@ -197,7 +200,7 @@ public sealed class EditorWindow : Window
 
         _toggleTextBtn = CreateSquareToggleButton(
             EditorIcons.TextVisible,
-            "Hide / Show Dynamic Text — Quickly compare cleaned artwork against rendered text");
+            "Show / Hide Translations — Compare translated bubbles with the original artwork");
         _toggleTextBtn.IsCheckedChanged += (_, _) =>
         {
             UpdateToolButtonHighlights();
@@ -215,11 +218,13 @@ public sealed class EditorWindow : Window
 
         var toolStrip = new Border
         {
-            Width = 54,
-            Background = new SolidColorBrush(Color.Parse("#1D2028")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
-            BorderThickness = new Thickness(0, 0, 1, 0),
-            Padding = new Thickness(7, 12),
+            Width = 62,
+            Background = new SolidColorBrush(Color.Parse("#C9141E30")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#29374D")),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(9, 14),
+            CornerRadius = new CornerRadius(14),
+            Margin = new Thickness(10, 12, 10, 12),
             Child = new StackPanel
             {
                 Spacing = 8,
@@ -238,7 +243,7 @@ public sealed class EditorWindow : Window
         // --- LEFT SIDEBAR (PAGE PREVIEW CARDS + REGIONS ID->TEXT) ---
         _pagesList = new ListBox
         {
-            Background = new SolidColorBrush(Color.Parse("#1C1F26")),
+            Background = new SolidColorBrush(Color.Parse("#DE141C2C")),
             ItemTemplate = new FuncDataTemplate<PageCardItem>((item, _) =>
             {
                 if (item is null)
@@ -246,10 +251,10 @@ public sealed class EditorWindow : Window
 
                 var thumbBorder = new Border
                 {
-                    Background = new SolidColorBrush(Color.Parse("#12141A")),
-                    BorderBrush = new SolidColorBrush(Color.Parse("#363B47")),
+                    Background = new SolidColorBrush(Color.Parse("#101827")),
+                    BorderBrush = new SolidColorBrush(Color.Parse("#354562")),
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(4),
+                    CornerRadius = new CornerRadius(6),
                     Padding = new Thickness(3),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     Child = new Image
@@ -263,21 +268,26 @@ public sealed class EditorWindow : Window
 
                 var label = new TextBlock
                 {
-                    Text = $"Pagina {item.PageNumber}",
                     FontSize = 11,
                     FontWeight = FontWeight.SemiBold,
-                    Foreground = Brushes.LightGray,
+                    Foreground = StudioTheme.Secondary,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     Margin = new Thickness(0, 5, 0, 0)
                 };
 
+                label.Bind(TextBlock.TextProperty, new Avalonia.Data.Binding(nameof(PageCardItem.PageNumber))
+                {
+                    Source = item,
+                    StringFormat = "Pagina {0}"
+                });
+
                 return new Border
                 {
-                    Background = new SolidColorBrush(Color.Parse("#232730")),
-                    BorderBrush = new SolidColorBrush(Color.Parse("#2F3440")),
+                    Background = new SolidColorBrush(Color.Parse("#1B263B")),
+                    BorderBrush = new SolidColorBrush(Color.Parse("#2B3A54")),
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(6),
-                    Padding = new Thickness(6),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(8),
                     Margin = new Thickness(2, 3),
                     Child = new StackPanel
                     {
@@ -292,6 +302,8 @@ public sealed class EditorWindow : Window
             if (_suppressUiEvents) return;
             if (_pagesList.SelectedIndex >= 0 && _pagesList.SelectedIndex < _package.Manifest.Pages.Count)
             {
+                _pageWheelNavigator?.Reset();
+                if (_canvasViewport is not null) _canvasViewport.Offset = default;
                 _currentPageIndex = _pagesList.SelectedIndex;
                 _selectedRegion = null;
                 ClearPenPath();
@@ -302,8 +314,8 @@ public sealed class EditorWindow : Window
 
         _regionsList = new ListBox
         {
-            Background = new SolidColorBrush(Color.Parse("#14171D")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
+            Background = new SolidColorBrush(Color.Parse("#101827")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#29374D")),
             BorderThickness = new Thickness(0, 0, 0, 1)
         };
         _regionsList.SelectionChanged += (_, _) =>
@@ -318,19 +330,29 @@ public sealed class EditorWindow : Window
             }
         };
 
-        // Left sidebar is now 100% FULL HEIGHT dedicated to Page Preview Cards!
+        _pageCardDragDrop = new PageCardDragDrop(_pagesList, _pageCards, () => _package, ReorderPage);
+        Closed += (_, _) => _pageCardDragDrop.Dispose();
+        ToolTip.SetTip(_pagesList, "Drag page cards to change their reading order.");
+
+        // Full-height page cards with an insertion marker above the scrolling list.
         var leftDock = new DockPanel();
         var pagesHeader = CreateSectionHeader("PAGES");
         DockPanel.SetDock(pagesHeader, Dock.Top);
         leftDock.Children.Add(pagesHeader);
-        leftDock.Children.Add(_pagesList);
+        leftDock.Children.Add(new Grid
+        {
+            ClipToBounds = true,
+            Children = { _pagesList, _pageCardDragDrop.Indicator }
+        });
 
         var leftPane = new Border
         {
-            Width = 205,
-            Background = new SolidColorBrush(Color.Parse("#1C1F26")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
-            BorderThickness = new Thickness(0, 0, 1, 0),
+            Width = 214,
+            CornerRadius = new CornerRadius(14),
+            Margin = new Thickness(0, 12, 10, 12),
+            Background = new SolidColorBrush(Color.Parse("#DE141C2C")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#29374D")),
+            BorderThickness = new Thickness(1),
             Child = leftDock
         };
 
@@ -364,29 +386,36 @@ public sealed class EditorWindow : Window
             Children = { _canvasImage, _regionOverlay }
         };
 
-        var centerPane = new ScrollViewer
+        _canvasViewport = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = new Border
             {
-                Padding = new Thickness(20),
+                Padding = new Thickness(24),
                 Child = _canvasHost
             }
         };
-        centerPane.AddHandler(PointerWheelChangedEvent, OnCanvasPointerWheelChanged, RoutingStrategies.Tunnel);
+        _canvasViewport.AddHandler(PointerWheelChangedEvent, OnCanvasPointerWheelChanged, RoutingStrategies.Tunnel);
+        _canvasViewport.SizeChanged += (_, _) => FitCanvasToViewport();
+        _pageWheelNavigator = new PageWheelNavigator(_canvasViewport,
+            direction => _currentPageIndex + direction >= 0 && _currentPageIndex + direction < _package.Manifest.Pages.Count,
+            direction =>
+            {
+                _pagesList.SelectedIndex = _currentPageIndex + direction;
+                _pagesList.ScrollIntoView(_pagesList.SelectedItem!);
+            });
+        Closed += (_, _) => _pageWheelNavigator.Dispose();
+        var centerPane = StudioTheme.PanelFrame(new Grid { Children = { _canvasViewport, _pageWheelNavigator.Hint } }, new Thickness(0, 12, 0, 12));
+        centerPane.Background = StudioTheme.Gradient("#0C1626", "#0C111D", "#171329");
 
         // --- RIGHT INSPECTOR (PAGE CONTOURS + SELECTED LOCALIZED TEXT ONLY) ---
-        _regionIdBox = new TextBox { PlaceholderText = "No contour selected" };
-        _renameRegionIdBtn = new Button { Content = "Rename" };
-        _renameRegionIdBtn.Click += (_, _) => RenameSelectedRegionId();
-
         _regionLangCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         _regionLangCombo.SelectionChanged += async (_, _) =>
         {
             if (_suppressUiEvents || _selectedRegion is null) return;
             if (_regionLangCombo.SelectedItem is LanguageEntry lang)
-                await HandleLanguageTagClickAsync(_selectedRegion, lang.Code, _regionOverlay.SpinnerPosition ?? new Point(0, 0));
+                await HandleLanguageTagClickAsync(_selectedRegion, lang.Code, _regionOverlay.PointerPosition ?? new Point(0, 0));
         };
 
         _regionTypeCombo = new ComboBox { ItemsSource = Enum.GetValues<RegionType>(), HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -492,43 +521,38 @@ public sealed class EditorWindow : Window
         _translateBubbleBtn = new Button { Content = "Translate Selected Bubble", HorizontalAlignment = HorizontalAlignment.Stretch };
         _translateBubbleBtn.Click += async (_, _) => await TranslateSelectedBubbleAsync();
 
-        _ocrAndCleanBtn = new Button { Content = "OCR + Clean Bubble", HorizontalAlignment = HorizontalAlignment.Stretch };
-        _ocrAndCleanBtn.Click += async (_, _) => await OcrAndCleanSelectedBubbleAsync();
+        _ocrBtn = new Button { Content = "Read Original Text (OCR)", HorizontalAlignment = HorizontalAlignment.Stretch };
+        _ocrBtn.Click += async (_, _) => await TranscribeSelectedBubbleAsync();
 
-        _cleanBubbleBtn = new Button { Content = "Clean Bubble Only", HorizontalAlignment = HorizontalAlignment.Stretch };
-        _cleanBubbleBtn.Click += (_, _) => CleanSelectedBubble();
+        _refreshBackgroundBtn = new Button { Content = "Resample Translation Fill", HorizontalAlignment = HorizontalAlignment.Stretch };
+        _refreshBackgroundBtn.Click += (_, _) => RefreshSelectedBubbleBackground();
 
-        _deleteRegionBtn = new Button { Content = "Delete Region (Restore Art)", HorizontalAlignment = HorizontalAlignment.Stretch };
+        _deleteRegionBtn = new Button { Content = "Delete Contour", HorizontalAlignment = HorizontalAlignment.Stretch };
+        _translateBubbleBtn.Classes.Add("primary");
+        _deleteRegionBtn.Classes.Add("danger");
         _deleteRegionBtn.Click += async (_, _) => await DeleteSelectedRegionAsync();
 
-        var regionIdRow = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(_renameRegionIdBtn, Dock.Right);
-        _renameRegionIdBtn.Margin = new Thickness(6, 0, 0, 0);
-        regionIdRow.Children.Add(_renameRegionIdBtn);
-        regionIdRow.Children.Add(_regionIdBox);
-
+        _regionTextLabel = new TextBlock { Text = "Text", FontSize = 12, Foreground = StudioTheme.Secondary };
         var inspectorStack = new StackPanel
         {
             Spacing = 8,
-            Margin = new Thickness(12),
+            Margin = new Thickness(16),
             Children =
             {
-                new TextBlock { Text = "CONTOUR / TEXT ID", FontSize = 11, Foreground = Brushes.Gray },
-                regionIdRow,
-                new TextBlock { Text = "Active Language (synced with bubble tags)", FontSize = 12, Foreground = Brushes.LightGray },
+                new TextBlock { Text = "Language", FontSize = 12, Foreground = StudioTheme.Secondary },
                 _regionLangCombo,
-                new TextBlock { Text = "Type (uses Language/Global Font Preset)", FontSize = 12, Foreground = Brushes.LightGray },
+                new TextBlock { Text = "Text style", FontSize = 12, Foreground = StudioTheme.Secondary },
                 _regionTypeCombo,
-                new TextBlock { Text = "Font Size (0 = dynamic auto-fit)", FontSize = 12, Foreground = Brushes.LightGray },
+                new TextBlock { Text = "Font size · 0 = automatic", FontSize = 12, Foreground = StudioTheme.Secondary },
                 fontSizeRow,
-                new TextBlock { Text = "Text Rotation (°)", FontSize = 12, Foreground = Brushes.LightGray },
+                new TextBlock { Text = "Rotation (°)", FontSize = 12, Foreground = StudioTheme.Secondary },
                 rotationRow,
                 _autoFitCheck,
-                new TextBlock { Text = "Localized Text", FontSize = 12, Foreground = Brushes.LightGray },
+                _regionTextLabel,
                 _regionTextBox,
                 _translateBubbleBtn,
-                _ocrAndCleanBtn,
-                _cleanBubbleBtn,
+                _ocrBtn,
+                _refreshBackgroundBtn,
                 _deleteRegionBtn
             }
         };
@@ -536,9 +560,9 @@ public sealed class EditorWindow : Window
         // Right pane: Top = Page Contours list (moved from left sidebar!), Bottom = Selected Contour Localized Text Inspector
         var rightGrid = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,180,*")
+            RowDefinitions = new RowDefinitions("Auto,140,*")
         };
-        var regionsHeader = CreateSectionHeader("CONTOURS ON PAGE (ID → TEXT)");
+        var regionsHeader = CreateSectionHeader("CONTOURS ON PAGE");
         var inspectorScroll = new ScrollViewer { Content = inspectorStack };
         Grid.SetRow(regionsHeader, 0);
         Grid.SetRow(_regionsList, 1);
@@ -549,10 +573,12 @@ public sealed class EditorWindow : Window
 
         var rightPane = new Border
         {
-            Width = 320,
-            Background = new SolidColorBrush(Color.Parse("#1C1F26")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#2D313B")),
-            BorderThickness = new Thickness(1, 0, 0, 0),
+            Width = 328,
+            CornerRadius = new CornerRadius(14),
+            Margin = new Thickness(10, 12, 12, 12),
+            Background = new SolidColorBrush(Color.Parse("#DE141C2C")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#29374D")),
+            BorderThickness = new Thickness(1),
             Child = rightGrid
         };
 
@@ -578,7 +604,7 @@ public sealed class EditorWindow : Window
             VerticalAlignment = LayoutVerticalAlignment.Center,
             Children =
             {
-                new TextBlock { Text = "Zoom:", FontSize = 12, Foreground = Brushes.LightGray, VerticalAlignment = LayoutVerticalAlignment.Center },
+                new TextBlock { Text = "Zoom:", FontSize = 12, Foreground = StudioTheme.Secondary, VerticalAlignment = LayoutVerticalAlignment.Center },
                 _zoomSlider,
                 _zoomResetBtn
             }
@@ -586,8 +612,9 @@ public sealed class EditorWindow : Window
 
         _statusText = new TextBlock
         {
-            Text = "Ready — File → Import (CBZ/CBR/PDF) or click inside a bubble with Magic Wand.",
-            Foreground = Brushes.LightGray,
+            Text = "Ready — import a comic or trace a bubble.",
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1,
+            Foreground = StudioTheme.Secondary,
             FontSize = 12,
             VerticalAlignment = LayoutVerticalAlignment.Center
         };
@@ -596,8 +623,8 @@ public sealed class EditorWindow : Window
             Minimum = 0,
             Maximum = 100,
             Value = 0,
-            Width = 240,
-            Height = 14,
+            Width = 160,
+            Height = 3,
             IsVisible = false,
             VerticalAlignment = LayoutVerticalAlignment.Center,
             Margin = new Thickness(12, 0, 0, 0)
@@ -612,8 +639,9 @@ public sealed class EditorWindow : Window
 
         var statusBar = new Border
         {
-            Background = new SolidColorBrush(Color.Parse("#22252D")),
-            Padding = new Thickness(12, 6),
+            Background = new SolidColorBrush(Color.Parse("#101725")),
+            Padding = new Thickness(16, 8),
+            BorderBrush = StudioTheme.Line, BorderThickness = new Thickness(0, 1, 0, 0),
             Child = statusDock
         };
 
@@ -632,7 +660,7 @@ public sealed class EditorWindow : Window
         root.Children.Add(rightPane);
         root.Children.Add(centerPane);
 
-        Content = root;
+        Content = StudioChrome.Wrap(this, root, "Editor");
 
         KeyDown += async (_, e) =>
         {
@@ -642,7 +670,7 @@ public sealed class EditorWindow : Window
             if (e.Key == Key.Enter && _penAnchors.Count >= 3)
             {
                 e.Handled = true;
-                await CommitPenPathAsync(_regionOverlay.SpinnerPosition);
+                await CommitPenPathAsync(_regionOverlay.PointerPosition);
             }
             else if (e.Key == Key.Escape)
             {
@@ -661,6 +689,7 @@ public sealed class EditorWindow : Window
         Opened += OnWindowOpenedAsync;
         Closing += OnWindowClosing;
 
+        _pageCardDragDrop.DragFailed += ex => _statusText.Text = $"Page reorder error: {ex.Message}";
         _pagesList.ItemsSource = _pageCards;
         UpdateToolButtonHighlights();
         LoadPackage(_package);
@@ -685,7 +714,10 @@ public sealed class EditorWindow : Window
         }
 
         if (!EditorSessionManager.HasPendingSession())
+        {
+            await LoadDemoAsync();
             return;
+        }
 
         var peek = EditorSessionManager.PeekPendingSessionState();
         if (peek is null)
@@ -761,7 +793,6 @@ public sealed class EditorWindow : Window
         CurrentLanguage = _currentLanguage,
         SelectedRegionId = _selectedRegion?.Id,
         ZoomSliderValue = _zoomSlider.Value,
-        CleanedRegionIds = _cleanedRegionIds.ToList(),
         TypeFontPresets = _typeFontPresets.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value, StringComparer.OrdinalIgnoreCase),
         LanguageFontPresets = _languageFontPresets.ToDictionary(
             kv => kv.Key,
@@ -791,8 +822,8 @@ public sealed class EditorWindow : Window
                 _languageFontPresets[langCode] = inner;
         }
 
-        _cleanedRegionIds = new HashSet<string>(loaded.State.CleanedRegionIds, StringComparer.OrdinalIgnoreCase);
-        LoadPackage(loaded.Package, loaded.OriginalPages, preserveCleanedSet: true);
+        OriginalTextLayers.RestoreLegacySession(loaded.Package, loaded.OriginalPages, loaded.State.CleanedRegionIds);
+        LoadPackage(loaded.Package, loaded.OriginalPages);
 
         _currentLanguage = string.IsNullOrWhiteSpace(loaded.State.CurrentLanguage)
             ? _package.Manifest.Metadata.DefaultLanguage
@@ -827,12 +858,12 @@ public sealed class EditorWindow : Window
     {
         var btn = new Button
         {
-            Width = 38,
-            Height = 38,
+            Width = 42,
+            Height = 42,
             Padding = new Thickness(0),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = LayoutVerticalAlignment.Center,
-            CornerRadius = new CornerRadius(7),
+            CornerRadius = new CornerRadius(11),
             Background = IdleToolBrush,
             BorderBrush = IdleBorderBrush,
             BorderThickness = new Thickness(1),
@@ -848,12 +879,12 @@ public sealed class EditorWindow : Window
     {
         var btn = new ToggleButton
         {
-            Width = 38,
-            Height = 38,
+            Width = 42,
+            Height = 42,
             Padding = new Thickness(0),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = LayoutVerticalAlignment.Center,
-            CornerRadius = new CornerRadius(7),
+            CornerRadius = new CornerRadius(11),
             Background = IdleToolBrush,
             BorderBrush = IdleBorderBrush,
             BorderThickness = new Thickness(1),
@@ -1032,7 +1063,6 @@ public sealed class EditorWindow : Window
 
     private void StartNewProject(string langCode = "it", string langName = "Italiano")
     {
-        _cleanedRegionIds.Clear();
         ClearPenPath();
         LoadPackage(CreateBlankPackage(langCode, langName));
         _statusText.Text = $"Started a new project (original language: {langName} [{langCode}]).";
@@ -1042,16 +1072,13 @@ public sealed class EditorWindow : Window
 
     private void LoadPackage(
         ComicPackage package,
-        Dictionary<string, byte[]>? originals = null,
-        bool preserveCleanedSet = false)
+        Dictionary<string, byte[]>? originals = null)
     {
         _package = package;
         _originalPages = originals is not null
             ? new Dictionary<string, byte[]>(originals, StringComparer.OrdinalIgnoreCase)
             : package.Pages.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray(), StringComparer.OrdinalIgnoreCase);
 
-        if (!preserveCleanedSet)
-            _cleanedRegionIds.Clear();
         _regionDisplayLanguages.Clear();
 
         _currentPageIndex = 0;
@@ -1102,6 +1129,36 @@ public sealed class EditorWindow : Window
                 Thumbnail = thumb
             });
         }
+    }
+
+    private void ReorderPage(string pageId, int insertionIndex)
+    {
+        var oldIndex = _package.Manifest.Pages.FindIndex(page => page.Id == pageId);
+        var newIndex = EditorPageOrder.MovePage(_package, pageId, insertionIndex);
+        if (oldIndex == newIndex)
+            return;
+
+        _suppressUiEvents = true;
+        try
+        {
+            _pageCards.Move(oldIndex, newIndex);
+            for (var index = 0; index < _pageCards.Count; index++)
+                _pageCards[index].PageNumber = index + 1;
+
+            _currentPageIndex = newIndex;
+            _pagesList.SelectedIndex = newIndex;
+            _selectedRegion = null;
+            ClearPenPath();
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+
+        _pagesList.ScrollIntoView(newIndex);
+        LoadSelectedRegionIntoInspector();
+        RenderCurrentPage();
+        _statusText.Text = $"Moved page {oldIndex + 1} to position {newIndex + 1}. Save the .ciso to keep the new order.";
     }
 
     private static Bitmap? CreateCardThumbnail(byte[] imageBytes, int maxHeight = 132)
@@ -1263,61 +1320,19 @@ public sealed class EditorWindow : Window
         _statusText.Text = $"Added language '{name}' ({code}).";
     }
 
-    // --- NON-DESTRUCTIVE PAGE ARTWORK REBUILD (THREAD-SAFE SNAPSHOTS) ---
-
-    private async Task RebuildPageArtworkAsync(string pageId)
+    // --- CANVAS POINTER FEEDBACK ---
+    private void SetPointerPhase(EditorOperationPhase phase, Point? position = null)
     {
-        var page = _package.Manifest.Pages.FirstOrDefault(p => string.Equals(p.Id, pageId, StringComparison.OrdinalIgnoreCase));
-        if (page is null || !_originalPages.TryGetValue(page.File, out var originalBytes))
-            return;
-
-        // Snapshot everything needed on the UI thread so background work NEVER touches live collections
-        var pageFile = page.File;
-        var sourceCopy = originalBytes.ToArray();
-        var pageLayout = _package.Layout.Pages.FirstOrDefault(p => string.Equals(p.PageId, pageId, StringComparison.OrdinalIgnoreCase));
-        var shapesToClean = pageLayout is null
-            ? []
-            : pageLayout.Regions.Where(r => _cleanedRegionIds.Contains(r.Id)).Select(r => r.Shape).ToList();
-        var targetPackage = _package;
-
-        var rebuilt = await Task.Run(() =>
+        _pointerPhase = phase;
+        Cursor = phase == EditorOperationPhase.None ? null : _waitCursor;
+        _canvasViewport.Cursor = Cursor;
+        if (phase != EditorOperationPhase.None)
         {
-            var currentBytes = sourceCopy;
-            foreach (var shape in shapesToClean)
-                currentBytes = _bubbleCleaner.CleanRegion(currentBytes, shape);
-            return currentBytes;
-        });
-
-        if (ReferenceEquals(_package, targetPackage))
-            _package.Pages[pageFile] = rebuilt;
-    }
-
-    private void RebuildPageArtworkSync(string pageId)
-    {
-        var page = _package.Manifest.Pages.FirstOrDefault(p => string.Equals(p.Id, pageId, StringComparison.OrdinalIgnoreCase));
-        if (page is null || !_originalPages.TryGetValue(page.File, out var originalBytes))
-            return;
-
-        var pageLayout = _package.Layout.Pages.FirstOrDefault(p => string.Equals(p.PageId, pageId, StringComparison.OrdinalIgnoreCase));
-        var currentBytes = originalBytes.ToArray();
-
-        if (pageLayout is not null)
-        {
-            foreach (var region in pageLayout.Regions.ToList())
-            {
-                if (_cleanedRegionIds.Contains(region.Id))
-                    currentBytes = _bubbleCleaner.CleanRegion(currentBytes, region.Shape);
-            }
+            _progressBar.IsVisible = false;
+            _progressBar.IsIndeterminate = false;
         }
-
-        _package.Pages[page.File] = currentBytes;
-    }
-
-    private void SetPointerSpinner(PointerSpinnerPhase phase, Point? position = null)
-    {
-        _regionOverlay.SpinnerPhase = phase;
         if (position.HasValue)
-            _regionOverlay.SpinnerPosition = position.Value;
+            _regionOverlay.PointerPosition = position.Value;
 
         UpdateCanvasCursor(position, position);
         _regionOverlay.InvalidateVisual();
@@ -1325,9 +1340,9 @@ public sealed class EditorWindow : Window
 
     private void UpdateCanvasCursor(Point? overlayPos, Point? controlPos)
     {
-        if (_regionOverlay.SpinnerPhase != PointerSpinnerPhase.None)
+        if (_pointerPhase != EditorOperationPhase.None)
         {
-            _canvasImage.Cursor = _hiddenCursor;
+            _canvasImage.Cursor = _waitCursor;
             return;
         }
 
@@ -1382,7 +1397,7 @@ public sealed class EditorWindow : Window
             var props = e.GetCurrentPoint(_canvasImage).Properties;
             var controlPos = e.GetPosition(_canvasImage);
             var overlayPos = e.GetPosition(_regionOverlay);
-            _regionOverlay.SpinnerPosition = overlayPos;
+            _regionOverlay.PointerPosition = overlayPos;
 
             // Right-click on a language tag opens context menu (Clear text for tag / Clear all / Re-translate)
             if (props.IsRightButtonPressed)
@@ -1451,24 +1466,35 @@ public sealed class EditorWindow : Window
     {
         var upper = langCode.ToUpperInvariant();
         var origLang = _package.Manifest.Metadata.DefaultLanguage;
+        var isOriginal = string.Equals(langCode, origLang, StringComparison.OrdinalIgnoreCase);
 
-        var clearThisItem = new MenuItem { Header = $"Cancella testo [{upper}] di questo contorno ({region.Id})" };
+        var clearThisItem = new MenuItem { Header = $"Cancella testo [{upper}] di questo contorno" };
         clearThisItem.Click += (_, _) =>
         {
-            if (_package.Locales.TryGetValue(langCode, out var loc))
+            if (isOriginal)
+                GetOrCreateLocaleEntryForLanguage(region.Id, langCode).Content = string.Empty;
+            else if (_package.Locales.TryGetValue(langCode, out var loc))
                 loc.Entries.RemoveAll(e => string.Equals(e.RegionId, region.Id, StringComparison.OrdinalIgnoreCase));
 
             _selectedRegion = region;
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
-            _statusText.Text = $"Cancellato il testo [{upper}] dal contorno '{region.Id}'.";
+            _statusText.Text = $"Cancellato il testo [{upper}] dal contorno selezionato.";
         };
 
         var clearAllItem = new MenuItem { Header = $"Cancella TUTTO il testo [{upper}] del fumetto" };
         clearAllItem.Click += (_, _) =>
         {
             if (_package.Locales.TryGetValue(langCode, out var loc))
-                loc.Entries.Clear();
+            {
+                if (isOriginal)
+                {
+                    foreach (var entry in loc.Entries)
+                        entry.Content = string.Empty;
+                }
+                else
+                    loc.Entries.Clear();
+            }
 
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
@@ -1510,7 +1536,7 @@ public sealed class EditorWindow : Window
             var hasText = _package.Locales.TryGetValue(langCode, out var targetLoc) &&
                           targetLoc.Entries.Any(e => string.Equals(e.RegionId, region.Id, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(e.Content));
 
-            if (!hasText)
+            if (!hasText && !string.Equals(langCode, _package.Manifest.Metadata.DefaultLanguage, StringComparison.OrdinalIgnoreCase))
             {
                 // Always prioritize the comic's declared original source language!
                 var sourceLang = ResolveSourceLanguageForRegion(region.Id, langCode);
@@ -1518,8 +1544,8 @@ public sealed class EditorWindow : Window
 
                 if (sourceLang is not null && sourceEntry is not null && !string.IsNullOrWhiteSpace(sourceEntry.Content))
                 {
-                    SetPointerSpinner(PointerSpinnerPhase.Translating, overlayPos);
-                    SetBusy(true, $"Translating '{region.Id}' ({sourceLang} → {langCode})...", indeterminate: true);
+                    SetPointerPhase(EditorOperationPhase.Translating, overlayPos);
+                    SetBusy(true, $"Translating selected bubble ({sourceLang} → {langCode})...", indeterminate: true);
                     try
                     {
                         var provider = ComicTranslator.CreateProvider(_translationSettings);
@@ -1533,7 +1559,7 @@ public sealed class EditorWindow : Window
                     }
                     finally
                     {
-                        SetPointerSpinner(PointerSpinnerPhase.None);
+                        SetPointerPhase(EditorOperationPhase.None);
                         SetBusy(false);
                     }
                 }
@@ -1542,7 +1568,9 @@ public sealed class EditorWindow : Window
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
             _regionTextBox.Focus();
-            _statusText.Text = $"Editing '{region.Id}' in [{langCode.ToUpperInvariant()}] (other bubbles keep their own language).";
+            _statusText.Text = string.Equals(langCode, _package.Manifest.Metadata.DefaultLanguage, StringComparison.OrdinalIgnoreCase)
+                ? "Edit the original transcription here; the lettering in the artwork stays unchanged."
+                : $"Editing translation in [{langCode.ToUpperInvariant()}] (other bubbles keep their own language).";
         }
         finally
         {
@@ -1552,25 +1580,11 @@ public sealed class EditorWindow : Window
 
     private string? ResolveSourceLanguageForRegion(string regionId, string excludeTargetLang)
     {
-        // 1. Authoritative project original language declared at import/creation
-        var projectOrig = _package.Manifest.Metadata.DefaultLanguage;
-        if (!string.Equals(projectOrig, excludeTargetLang, StringComparison.OrdinalIgnoreCase))
-        {
-            var origEntry = FindLocaleEntryForLanguage(regionId, projectOrig);
-            if (origEntry is not null && !string.IsNullOrWhiteSpace(origEntry.Content))
-                return projectOrig;
-        }
-
-        // 2. Fallback to any other non-empty language on this region
-        foreach (var kv in _package.Locales)
-        {
-            if (string.Equals(kv.Key, excludeTargetLang, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (kv.Value.Entries.Any(e => string.Equals(e.RegionId, regionId, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(e.Content)))
-                return kv.Key;
-        }
-
-        return null;
+        var sourceLanguage = _package.Manifest.Metadata.DefaultLanguage;
+        return !string.Equals(sourceLanguage, excludeTargetLang, StringComparison.OrdinalIgnoreCase) &&
+               !string.IsNullOrWhiteSpace(FindLocaleEntryForLanguage(regionId, sourceLanguage)?.Content)
+            ? sourceLanguage
+            : null;
     }
 
     private string GetActiveLanguageForRegion(string regionId) =>
@@ -1618,7 +1632,7 @@ public sealed class EditorWindow : Window
             var lang = _package.Manifest.Metadata.DefaultLanguage; // Always OCR in the comic's declared original language!
 
             // Phase 1: Yellow spinning ring while tracing bubble contour
-            SetPointerSpinner(PointerSpinnerPhase.TracingContour, overlayPos);
+            SetPointerPhase(EditorOperationPhase.TracingContour, overlayPos);
             SetBusy(true, "Magic Wand: tracing contour...", indeterminate: true);
 
             var detected = await Task.Run(() => _pointSegmenter.SegmentAtPoint(originalCopy, clickPoint));
@@ -1630,7 +1644,7 @@ public sealed class EditorWindow : Window
             }
 
             // Phase 2: Blue spinning ring while running OCR
-            SetPointerSpinner(PointerSpinnerPhase.RunningOcr);
+            SetPointerPhase(EditorOperationPhase.RunningOcr);
             SetBusy(true, "Magic Wand: reading text with OCR...", indeterminate: true);
 
             var recognizedText = await Task.Run(() => _ocrProvider.RecognizeText(originalCopy, detected.Shape, lang));
@@ -1654,13 +1668,12 @@ public sealed class EditorWindow : Window
             };
 
             pageLayout.Regions.Add(region);
-            _cleanedRegionIds.Add(region.Id);
-            await RebuildPageArtworkAsync(page.Id);
+            OriginalTextLayers.PrepareRegion(_package, page, region, originalCopy);
+            SetRegionTextForLanguage(region.Id, lang, recognizedText);
+            _regionDisplayLanguages[region.Id] = lang;
 
             if (!string.IsNullOrWhiteSpace(recognizedText))
             {
-                SetRegionTextForLanguage(region.Id, lang, recognizedText);
-                _regionDisplayLanguages[region.Id] = lang;
                 await AutoTranslateRegionToOtherLanguagesAsync(region.Id, lang, recognizedText, targetPackage);
             }
 
@@ -1668,12 +1681,12 @@ public sealed class EditorWindow : Window
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
             _statusText.Text = string.IsNullOrWhiteSpace(recognizedText)
-                ? $"Magic Wand created & cleaned '{region.Id}' (click red ✕ to undo & restore art)."
-                : $"Magic Wand created '{region.Id}' + OCR & auto-translated (click red ✕ to undo & restore art).";
+                ? "Contour created. OCR found no text; you can enter the original transcription in the Inspector."
+                : "Contour and original transcription saved. The artwork is unchanged; choose another language to show a translation.";
         }
         finally
         {
-            SetPointerSpinner(PointerSpinnerPhase.None);
+            SetPointerPhase(EditorOperationPhase.None);
             SetBusy(false);
             _operationGate.Release();
         }
@@ -1684,8 +1697,8 @@ public sealed class EditorWindow : Window
         var overlayPos = e.GetPosition(_regionOverlay);
         var controlPos = e.GetPosition(_canvasImage);
 
-        _regionOverlay.SpinnerPosition = overlayPos;
-        if (_regionOverlay.SpinnerPhase != PointerSpinnerPhase.None)
+        _regionOverlay.PointerPosition = overlayPos;
+        if (_pointerPhase != EditorOperationPhase.None)
             _regionOverlay.InvalidateVisual();
 
         UpdateCanvasCursor(overlayPos, controlPos);
@@ -1754,51 +1767,45 @@ public sealed class EditorWindow : Window
                 return;
             }
 
-            var shape = RegionOverlayControl.SamplePenPathToPolygon(_penAnchors);
-            ClearPenPath();
-
-            var regionId = GenerateUniqueRegionId(pageLayout);
+            var page = _package.Manifest.Pages[_currentPageIndex];
+            if (!_originalPages.TryGetValue(page.File, out var originalBytes))
+                return;
+            var targetPackage = _package;
             var region = new TextRegion
             {
-                Id = regionId,
+                Id = GenerateUniqueRegionId(pageLayout),
                 Type = RegionType.Speech,
                 StyleId = EnsureStyleForRegionType(RegionType.Speech),
                 ZIndex = pageLayout.Regions.Count + 1,
                 AutoFit = true,
-                Shape = shape,
-                Padding = ComputeProportionalPadding(shape)
+                Shape = RegionOverlayControl.SamplePenPathToPolygon(_penAnchors)
             };
+            region.Padding = ComputeProportionalPadding(region.Shape);
+            ClearPenPath();
 
+            var language = _package.Manifest.Metadata.DefaultLanguage;
+            SetPointerPhase(EditorOperationPhase.RunningOcr, overlayPos);
+            SetBusy(true, "Reading the original text...", indeterminate: true);
+            var recognized = await Task.Run(() => _ocrProvider.RecognizeText(originalBytes, region.Shape, language));
+            if (!ReferenceEquals(_package, targetPackage))
+                return;
+
+            OriginalTextLayers.PrepareRegion(_package, page, region, originalBytes);
             pageLayout.Regions.Add(region);
+            SetRegionTextForLanguage(region.Id, language, recognized);
+            _regionDisplayLanguages[region.Id] = language;
             _selectedRegion = region;
-
-            var page = _package.Manifest.Pages[_currentPageIndex];
-            if (_originalPages.TryGetValue(page.File, out var originalBytes))
-            {
-                var originalCopy = originalBytes.ToArray();
-                var lang = _currentLanguage;
-                SetPointerSpinner(PointerSpinnerPhase.RunningOcr, overlayPos);
-                SetBusy(true, $"Running OCR & cleaning '{region.Id}'...", indeterminate: true);
-
-                var recognized = await Task.Run(() => _ocrProvider.RecognizeText(originalCopy, region.Shape, lang));
-                if (!string.IsNullOrWhiteSpace(recognized))
-                {
-                    SetRegionText(region.Id, recognized);
-                    await AutoTranslateRegionToOtherLanguagesAsync(region.Id, lang, recognized, _package);
-                }
-
-                _cleanedRegionIds.Add(region.Id);
-                await RebuildPageArtworkAsync(page.Id);
-            }
+            if (!string.IsNullOrWhiteSpace(recognized))
+                await AutoTranslateRegionToOtherLanguagesAsync(region.Id, language, recognized, targetPackage);
 
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
             _regionTextBox.Focus();
-            _statusText.Text = $"Created contour '{region.Id}' + cleaned (click red ✕ to delete & restore original art).";
+            _statusText.Text = "Contour created. Original artwork is unchanged; its transcription remains editable.";
         }
         finally
         {
-            SetPointerSpinner(PointerSpinnerPhase.None);
+            SetPointerPhase(EditorOperationPhase.None);
             SetBusy(false);
             _operationGate.Release();
         }
@@ -1843,83 +1850,74 @@ public sealed class EditorWindow : Window
         _selectedRegion = hit;
         LoadSelectedRegionIntoInspector();
         RenderCurrentPage();
-        _statusText.Text = $"Selected contour '{hit.Id}'. Click its red ✕ to delete and restore original artwork.";
+        _statusText.Text = "Contour selected. Edit its transcription or choose a language tag to display a translation.";
         return true;
     }
 
-    // --- CLEANING, AUTO-DETECT, AND NON-DESTRUCTIVE DELETE ---
+    // --- ORIGINAL TRANSCRIPTION AND TRANSLATION BACKGROUND ---
 
-    private async Task OcrAndCleanSelectedBubbleAsync()
+    private async Task TranscribeSelectedBubbleAsync()
     {
         await _operationGate.WaitAsync();
         try
         {
             if (_selectedRegion is null || _currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
                 return;
-
+            var targetPackage = _package;
             var page = _package.Manifest.Pages[_currentPageIndex];
             if (!_originalPages.TryGetValue(page.File, out var originalBytes))
                 return;
 
             var region = _selectedRegion;
-            var originalCopy = originalBytes.ToArray();
-            var lang = _package.Manifest.Metadata.DefaultLanguage; // Always OCR in the comic's declared original language!
+            var language = _package.Manifest.Metadata.DefaultLanguage;
+            SetPointerPhase(EditorOperationPhase.RunningOcr);
+            SetBusy(true, "Reading the original text...", indeterminate: true);
+            var text = await Task.Run(() => _ocrProvider.RecognizeText(originalBytes, region.Shape, language));
+            if (!ReferenceEquals(_package, targetPackage))
+                return;
 
-            SetPointerSpinner(PointerSpinnerPhase.RunningOcr);
-            SetBusy(true, $"Running OCR & cleaning '{region.Id}'...", indeterminate: true);
-
-            var text = await Task.Run(() => _ocrProvider.RecognizeText(originalCopy, region.Shape, lang));
-            _cleanedRegionIds.Add(region.Id);
-            await RebuildPageArtworkAsync(page.Id);
-
+            OriginalTextLayers.ResampleBackground(page, region, originalBytes);
+            var transcription = GetOrCreateLocaleEntryForLanguage(region.Id, language);
             if (!string.IsNullOrWhiteSpace(text))
-                SetRegionText(region.Id, text);
+                transcription.Content = text;
 
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
             _statusText.Text = string.IsNullOrWhiteSpace(text)
-                ? $"Cleaned '{region.Id}' (OCR found no text)."
-                : $"OCR extracted text & cleaned '{region.Id}'.";
+                ? "OCR found no text. You can edit the original transcription manually."
+                : "Original transcription updated. The artwork and existing translations are unchanged.";
         }
         finally
         {
-            SetPointerSpinner(PointerSpinnerPhase.None);
+            SetPointerPhase(EditorOperationPhase.None);
             SetBusy(false);
             _operationGate.Release();
         }
     }
 
-    private void CleanSelectedBubble()
+    private void RefreshSelectedBubbleBackground()
     {
         if (_selectedRegion is null || _currentPageIndex < 0 || _currentPageIndex >= _package.Manifest.Pages.Count)
             return;
-
         var page = _package.Manifest.Pages[_currentPageIndex];
-        _cleanedRegionIds.Add(_selectedRegion.Id);
-        RebuildPageArtworkSync(page.Id);
+        if (!_originalPages.TryGetValue(page.File, out var originalBytes))
+            return;
+
+        OriginalTextLayers.ResampleBackground(page, _selectedRegion, originalBytes);
         RenderCurrentPage();
-        _statusText.Text = $"Cleaned '{_selectedRegion.Id}' (deleting this contour will restore original artwork).";
+        _statusText.Text = "Translation fill resampled from the original artwork.";
     }
 
     // --- TRANSLATION (SINGLE BUBBLE / PAGE / ENTIRE COMIC, ALWAYS EDITABLE) ---
 
-    private string? ResolveTranslationSourceLanguage()
+    private string? ResolveTranslationSourceLanguage(string targetLanguage)
     {
-        // Always prioritize the comic's declared original language!
-        var projectOrig = _package.Manifest.Metadata.DefaultLanguage;
-        if (!string.Equals(projectOrig, _currentLanguage, StringComparison.OrdinalIgnoreCase) &&
-            _package.Locales.TryGetValue(projectOrig, out var origLoc) &&
-            origLoc.Entries.Any(e => !string.IsNullOrWhiteSpace(e.Content)))
-        {
-            return projectOrig;
-        }
-
-        // Fall back to any other language in the comic that has text
-        var other = _package.Locales.FirstOrDefault(kv =>
-            !string.Equals(kv.Key, _currentLanguage, StringComparison.OrdinalIgnoreCase) &&
-            kv.Value.Entries.Any(e => !string.IsNullOrWhiteSpace(e.Content)));
-
-        return other.Value is not null ? other.Key : null;
+        var sourceLanguage = _package.Manifest.Metadata.DefaultLanguage;
+        return !string.Equals(sourceLanguage, targetLanguage, StringComparison.OrdinalIgnoreCase) &&
+               _package.Locales.TryGetValue(sourceLanguage, out var locale) &&
+               locale.Entries.Any(entry => !string.IsNullOrWhiteSpace(entry.Content))
+            ? sourceLanguage
+            : null;
     }
 
     private async Task TranslateSelectedBubbleAsync()
@@ -1927,7 +1925,7 @@ public sealed class EditorWindow : Window
         if (_selectedRegion is null)
             return;
 
-        await RunTranslationAsync([_selectedRegion.Id], $"bubble '{_selectedRegion.Id}'");
+        await RunTranslationAsync([_selectedRegion.Id], "selected bubble", GetActiveLanguageForRegion(_selectedRegion.Id));
     }
 
     private async Task TranslateCurrentPageAsync()
@@ -1939,7 +1937,7 @@ public sealed class EditorWindow : Window
             return;
         }
 
-        await RunTranslationAsync(pageLayout.Regions.Select(r => r.Id), $"page {pageLayout.PageId}");
+        await RunTranslationAsync(pageLayout.Regions.Select(r => r.Id), $"page {_currentPageIndex + 1}");
     }
 
     private async Task TranslateEntireComicAsync()
@@ -1954,30 +1952,21 @@ public sealed class EditorWindow : Window
         await RunTranslationAsync(allRegionIds, "entire comic");
     }
 
-    private async Task RunTranslationAsync(IEnumerable<string> regionIds, string scopeLabel)
+    private async Task RunTranslationAsync(IEnumerable<string> regionIds, string scopeLabel, string? targetLanguage = null)
     {
-        var sourceLang = ResolveTranslationSourceLanguage();
+        var targetLang = targetLanguage ?? _currentLanguage;
+        var sourceLang = ResolveTranslationSourceLanguage(targetLang);
         if (sourceLang is null)
         {
-            _statusText.Text = $"To translate into '{_currentLanguage}', add/switch to a target language in the Language menu (source texts exist only in '{_currentLanguage}').";
+            _statusText.Text = "Choose another language and make sure the original transcription is available before translating.";
             return;
         }
 
-        var targetLang = _currentLanguage;
         var idList = regionIds.ToList();
 
         await _operationGate.WaitAsync();
-        SetPointerSpinner(PointerSpinnerPhase.Translating);
+        SetPointerPhase(EditorOperationPhase.Translating);
         SetBusy(true, $"Translating {scopeLabel} ({sourceLang} → {targetLang})...", indeterminate: true);
-
-        var progress = new Progress<TranslationProgress>(p =>
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (p.Total > 0)
-                    SetBusy(true, p.Message, percent: (double)p.Completed / p.Total * 100.0, indeterminate: false);
-            });
-        });
 
         try
         {
@@ -1989,7 +1978,7 @@ public sealed class EditorWindow : Window
                 targetLang,
                 provider,
                 overwriteExisting: true,
-                progress: progress);
+                progress: null);
 
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
@@ -2001,7 +1990,7 @@ public sealed class EditorWindow : Window
         }
         finally
         {
-            SetPointerSpinner(PointerSpinnerPhase.None);
+            SetPointerPhase(EditorOperationPhase.None);
             SetBusy(false);
             _operationGate.Release();
         }
@@ -2024,7 +2013,7 @@ public sealed class EditorWindow : Window
         if (otherLangs.Count == 0)
             return;
 
-        SetPointerSpinner(PointerSpinnerPhase.Translating);
+        SetPointerPhase(EditorOperationPhase.Translating);
         var provider = ComicTranslator.CreateProvider(_translationSettings);
 
         foreach (var targetLang in otherLangs)
@@ -2032,7 +2021,7 @@ public sealed class EditorWindow : Window
             if (!ReferenceEquals(_package, targetPackage))
                 return;
 
-            SetBusy(true, $"Translating '{regionId}' ({sourceLang} → {targetLang})...", indeterminate: true);
+            SetBusy(true, $"Translating bubble ({sourceLang} → {targetLang})...", indeterminate: true);
             try
             {
                 var translated = await provider.TranslateAsync(sourceText, sourceLang, targetLang);
@@ -2069,17 +2058,14 @@ public sealed class EditorWindow : Window
 
             var id = _selectedRegion.Id;
             pageLayout.Regions.Remove(_selectedRegion);
-            _cleanedRegionIds.Remove(id);
 
             foreach (var locale in _package.Locales.Values)
                 locale.Entries.RemoveAll(e => string.Equals(e.RegionId, id, StringComparison.OrdinalIgnoreCase));
 
-            await RebuildPageArtworkAsync(pageLayout.PageId);
-
             _selectedRegion = null;
             LoadSelectedRegionIntoInspector();
             RenderCurrentPage();
-            _statusText.Text = $"Deleted '{id}' and restored original artwork underneath.";
+            _statusText.Text = "Contour deleted. The original artwork is unchanged.";
         }
         finally
         {
@@ -2098,24 +2084,30 @@ public sealed class EditorWindow : Window
             RefreshRegionLangCombo();
 
             var hasRegion = _selectedRegion is not null;
-            _regionIdBox.IsEnabled = hasRegion;
-            _renameRegionIdBtn.IsEnabled = hasRegion;
+            var originalView = _selectedRegion is not null &&
+                !string.IsNullOrWhiteSpace(_selectedRegion.OriginalLanguage) &&
+                string.Equals(GetActiveLanguageForRegion(_selectedRegion.Id), _selectedRegion.OriginalLanguage, StringComparison.OrdinalIgnoreCase);
+            var canStyleText = hasRegion && !originalView;
+            _regionTextLabel.Text = originalView ? "Original transcription (editable)" : "Localized Text";
+            ToolTip.SetTip(_regionTextBox, originalView
+                ? "Correct the transcription here without changing the original lettering in the artwork."
+                : "This text is rendered over the contour when its language is displayed.");
             _regionLangCombo.IsEnabled = hasRegion;
             _regionTypeCombo.IsEnabled = hasRegion;
-            _fontSizeSlider.IsEnabled = hasRegion;
-            _fontSizeBox.IsEnabled = hasRegion;
-            _rotationSlider.IsEnabled = hasRegion;
-            _rotationBox.IsEnabled = hasRegion;
-            _autoFitCheck.IsEnabled = hasRegion;
+            _fontSizeSlider.IsEnabled = canStyleText;
+            _fontSizeBox.IsEnabled = canStyleText;
+            _rotationSlider.IsEnabled = canStyleText;
+            _rotationBox.IsEnabled = canStyleText;
+            _autoFitCheck.IsEnabled = canStyleText;
             _regionTextBox.IsEnabled = hasRegion;
-            _translateBubbleBtn.IsEnabled = hasRegion;
-            _ocrAndCleanBtn.IsEnabled = hasRegion;
-            _cleanBubbleBtn.IsEnabled = hasRegion;
+            _translateBubbleBtn.IsEnabled = _selectedRegion is not null &&
+                !string.Equals(GetActiveLanguageForRegion(_selectedRegion.Id), _package.Manifest.Metadata.DefaultLanguage, StringComparison.OrdinalIgnoreCase);
+            _ocrBtn.IsEnabled = hasRegion;
+            _refreshBackgroundBtn.IsEnabled = hasRegion;
             _deleteRegionBtn.IsEnabled = hasRegion;
 
             if (_selectedRegion is null)
             {
-                _regionIdBox.Text = string.Empty;
                 _regionTextBox.Text = string.Empty;
                 _fontSizeSlider.Value = 0;
                 _fontSizeBox.Text = "0";
@@ -2124,7 +2116,6 @@ public sealed class EditorWindow : Window
                 return;
             }
 
-            _regionIdBox.Text = _selectedRegion.Id;
             _regionTypeCombo.SelectedItem = _selectedRegion.Type;
             _rotationSlider.Value = Math.Clamp(_selectedRegion.Rotation, -180, 180);
             _rotationBox.Text = Math.Round(_selectedRegion.Rotation).ToString(CultureInfo.InvariantCulture);
@@ -2165,11 +2156,11 @@ public sealed class EditorWindow : Window
                 return;
             }
 
-            var items = pageLayout.Regions.Select(r =>
+            var items = pageLayout.Regions.Select((r, index) =>
             {
                 var txt = FindLocaleEntry(r.Id)?.Content ?? string.Empty;
                 var preview = txt.Length > 20 ? txt[..20] + "…" : txt;
-                return string.IsNullOrWhiteSpace(preview) ? r.Id : $"{r.Id}: {preview}";
+                return string.IsNullOrWhiteSpace(preview) ? $"Contorno {index + 1}" : preview;
             }).ToList();
 
             _regionsList.ItemsSource = items;
@@ -2181,48 +2172,6 @@ public sealed class EditorWindow : Window
         {
             _suppressUiEvents = prevSuppress;
         }
-    }
-
-    private void RenameSelectedRegionId()
-    {
-        var pageLayout = GetOrCreateCurrentPageLayout();
-        if (_selectedRegion is null || pageLayout is null)
-            return;
-
-        var newId = (_regionIdBox.Text ?? string.Empty).Trim();
-        var oldId = _selectedRegion.Id;
-        if (string.IsNullOrWhiteSpace(newId) || string.Equals(newId, oldId, StringComparison.Ordinal))
-            return;
-
-        var duplicate = _package.Layout.Pages
-            .SelectMany(p => p.Regions)
-            .Any(r => !ReferenceEquals(r, _selectedRegion) && string.Equals(r.Id, newId, StringComparison.OrdinalIgnoreCase));
-
-        if (duplicate)
-        {
-            _statusText.Text = $"Region ID '{newId}' already exists.";
-            _regionIdBox.Text = oldId;
-            return;
-        }
-
-        _selectedRegion.Id = newId;
-        if (_cleanedRegionIds.Remove(oldId))
-            _cleanedRegionIds.Add(newId);
-        if (_regionDisplayLanguages.Remove(oldId, out var dispLang))
-            _regionDisplayLanguages[newId] = dispLang;
-
-        foreach (var locale in _package.Locales.Values)
-        {
-            foreach (var entry in locale.Entries)
-            {
-                if (string.Equals(entry.RegionId, oldId, StringComparison.OrdinalIgnoreCase))
-                    entry.RegionId = newId;
-            }
-        }
-
-        RefreshRegionsList();
-        RenderCurrentPage();
-        _statusText.Text = $"Renamed contour & linked texts from '{oldId}' to '{newId}'.";
     }
 
     private static RegionPadding ComputeProportionalPadding(RegionShape shape)
@@ -2406,6 +2355,7 @@ public sealed class EditorWindow : Window
         {
             ShowRegionOutlines = false,
             HideText = _toggleTextBtn.IsChecked == true,
+            ResolveLanguageCode = GetActiveLanguageForRegion,
             ResolveLocaleEntry = regionId => regionsById.TryGetValue(regionId, out var r)
                 ? ResolveEffectiveLocaleEntry(r)
                 : FindLocaleEntryForLanguage(regionId, GetActiveLanguageForRegion(regionId))
@@ -2421,9 +2371,7 @@ public sealed class EditorWindow : Window
         _canvasImage.Source = new Bitmap(ms);
         prev?.Dispose();
 
-        _baseCanvasWidth = Math.Min(900, Math.Max(500, page.Width));
-        _baseCanvasHeight = _baseCanvasWidth * ((double)page.Height / page.Width);
-        ApplyZoom();
+        FitCanvasToViewport();
 
         _regionOverlay.PageWidth = page.Width;
         _regionOverlay.PageHeight = page.Height;
@@ -2444,17 +2392,34 @@ public sealed class EditorWindow : Window
         e.Handled = true;
     }
 
+    private void FitCanvasToViewport()
+    {
+        if (_package.Manifest.Pages.Count == 0 || _canvasViewport.Bounds.Width < 1 || _canvasViewport.Bounds.Height < 1)
+            return;
+        var page = _package.Manifest.Pages[_currentPageIndex];
+        var ratio = (double)Math.Max(1, page.Width) / Math.Max(1, page.Height);
+        _baseCanvasWidth = Math.Min(Math.Max(120, _canvasViewport.Bounds.Width - 56), Math.Max(120, _canvasViewport.Bounds.Height - 56) * ratio);
+        _baseCanvasHeight = _baseCanvasWidth / ratio;
+        ApplyZoom();
+    }
+
     private void ApplyZoom()
     {
         _canvasHost.Width = _baseCanvasWidth * _zoomFactor;
         _canvasHost.Height = _baseCanvasHeight * _zoomFactor;
-        _zoomResetBtn.Content = $"{Math.Round(_zoomFactor * 100)}%";
+        _zoomResetBtn.Content = Math.Abs(_zoomFactor - 1) < .001 ? "Fit" : $"{Math.Round(_zoomFactor * 100)}%";
         _regionOverlay.InvalidateVisual();
     }
 
     private void SetBusy(bool isBusy, string? message = null, double? percent = null, bool indeterminate = false, bool blockTools = true)
     {
         _ = blockTools;
+        if (_pointerPhase != EditorOperationPhase.None)
+        {
+            _progressBar.IsVisible = false;
+            _progressBar.IsIndeterminate = false;
+            return;
+        }
         _progressBar.IsVisible = isBusy;
         _progressBar.IsIndeterminate = isBusy && indeterminate;
         if (percent.HasValue)
@@ -2464,6 +2429,26 @@ public sealed class EditorWindow : Window
     }
 
     // --- FILE OPERATIONS ---
+
+    private async Task LoadDemoAsync()
+    {
+        SetBusy(true, "Opening sample comic...", indeterminate: true);
+        try
+        {
+            var package = await Task.Run(SampleComicBuilder.BuildPackage);
+            ClearPenPath();
+            LoadPackage(package);
+            _statusText.Text = "Demo loaded — select a dialogue page and trace a bubble to transcribe its original text. Language tags preview translations.";
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = $"Demo error: {ex.Message}";
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
 
     private async Task ImportSourceAsync()
     {
@@ -2685,8 +2670,9 @@ public sealed class EditorWindow : Window
         Text = text,
         FontSize = 11,
         FontWeight = FontWeight.SemiBold,
-        Foreground = Brushes.Gray,
-        Margin = new Thickness(12, 10, 12, 6)
+        Foreground = StudioTheme.Muted,
+        LetterSpacing = 1.6,
+        Margin = new Thickness(16, 14, 16, 10)
     };
 
     private static ComicPackage CreateBlankPackage(string langCode = "it", string langName = "Italiano")

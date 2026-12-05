@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -6,18 +6,6 @@ using Avalonia.Threading;
 using ComicISO.Format.Models;
 
 namespace ComicISO.Editor;
-
-/// <summary>
-/// Active operation phase rendered as a sleek color-coded spinning thread around the cursor:
-/// Yellow = tracing contour, Blue = running OCR, Green = translating text.
-/// </summary>
-public enum PointerSpinnerPhase
-{
-    None,
-    TracingContour,
-    RunningOcr,
-    Translating
-}
 
 /// <summary>
 /// Control point for the manual Pen Tool (sharp corner when handles equal Position,
@@ -42,11 +30,9 @@ public sealed class PenAnchor
 /// <summary>
 /// Lightweight transparent overlay rendered on top of the comic page canvas that draws:
 /// - Animated "marching ants" dashed outlines for all regions
-/// - ID badge pill at top-left of each contour
 /// - Clickable red "✕" delete button at top-right of the selected contour
 /// - Clickable per-language status tags ([IT] [EN] [ES]) directly below every contour
 /// - Live cubic Bézier / polygon Pen Tool preview
-/// - Clean single-thread spinning ring at the pointer during async operations
 /// </summary>
 public sealed class RegionOverlayControl : Control
 {
@@ -55,7 +41,6 @@ public sealed class RegionOverlayControl : Control
     private readonly DispatcherTimer _timer;
     private readonly List<LanguageTagHitbox> _languageTagHitboxes = [];
     private double _dashOffset;
-    private double _spinnerAngle;
     private Point? _deleteButtonCenter;
     private const double DeleteButtonRadius = 11.0;
 
@@ -76,8 +61,7 @@ public sealed class RegionOverlayControl : Control
     public IReadOnlyList<PenAnchor> PenAnchors { get; set; } = [];
     public Point2D? PenHoverPoint { get; set; }
     public bool PenHoverClosesPath { get; set; }
-    public PointerSpinnerPhase SpinnerPhase { get; set; } = PointerSpinnerPhase.None;
-    public Point? SpinnerPosition { get; set; }
+    public Point? PointerPosition { get; set; }
     public double PageWidth { get; set; } = 1;
     public double PageHeight { get; set; } = 1;
     public bool ShowOutlines { get; set; } = true;
@@ -88,15 +72,12 @@ public sealed class RegionOverlayControl : Control
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _timer.Tick += (_, _) =>
         {
-            var hasSpinner = SpinnerPhase != PointerSpinnerPhase.None;
             var hasOutlines = ShowOutlines && (Regions.Count > 0 || PenAnchors.Count > 0);
-            if (!hasSpinner && !hasOutlines)
+            if (!hasOutlines)
                 return;
 
             if (hasOutlines)
                 _dashOffset = (_dashOffset + 0.9) % 24.0;
-            if (hasSpinner)
-                _spinnerAngle = (_spinnerAngle + 14.0) % 360.0;
 
             InvalidateVisual();
         };
@@ -142,7 +123,6 @@ public sealed class RegionOverlayControl : Control
 
         if (!ShowOutlines || PageWidth <= 0 || PageHeight <= 0 || Bounds.Width <= 0 || Bounds.Height <= 0)
         {
-            DrawPointerSpinner(context);
             return;
         }
 
@@ -170,45 +150,6 @@ public sealed class RegionOverlayControl : Control
             DrawPenPreview(context, scaleX, scaleY);
         }
 
-        DrawPointerSpinner(context);
-    }
-
-    private void DrawPointerSpinner(DrawingContext context)
-    {
-        if (SpinnerPhase == PointerSpinnerPhase.None || Bounds.Width <= 0 || Bounds.Height <= 0)
-            return;
-
-        var center = SpinnerPosition ?? new Point(Bounds.Width / 2.0, Bounds.Height / 2.0);
-        var color = SpinnerPhase switch
-        {
-            PointerSpinnerPhase.TracingContour => Color.FromRgb(255, 208, 0),   // Yellow
-            PointerSpinnerPhase.RunningOcr => Color.FromRgb(59, 155, 255),      // Blue
-            PointerSpinnerPhase.Translating => Color.FromRgb(46, 230, 107),     // Green
-            _ => Colors.White
-        };
-
-        const double radius = 13.0;
-        const double sweepDeg = 255.0;
-        const int segments = 20;
-
-        // Clean single-thread rotating arc only (no outer track ring)
-        var arcGeo = new StreamGeometry();
-        using (var ctx = arcGeo.Open())
-        {
-            for (var i = 0; i <= segments; i++)
-            {
-                var rad = (_spinnerAngle + sweepDeg * i / segments) * Math.PI / 180.0;
-                var pt = new Point(center.X + radius * Math.Cos(rad), center.Y + radius * Math.Sin(rad));
-                if (i == 0)
-                    ctx.BeginFigure(pt, isFilled: false);
-                else
-                    ctx.LineTo(pt);
-            }
-            ctx.EndFigure(isClosed: false);
-        }
-
-        var arcPen = new Pen(new SolidColorBrush(color), 3.0, lineCap: PenLineCap.Round);
-        context.DrawGeometry(null, arcPen, arcGeo);
     }
 
     private void DrawShape(
@@ -220,15 +161,12 @@ public sealed class RegionOverlayControl : Control
         Pen antsPen,
         bool isSelected)
     {
-        var geometry = BuildGeometry(region.Shape, scaleX, scaleY, out var topLeft, out var topRight, out var bottomLeft);
+        var geometry = BuildGeometry(region.Shape, scaleX, scaleY, out _, out var topRight, out var bottomLeft);
         if (geometry is null)
             return;
 
         context.DrawGeometry(null, backingPen, geometry);
         context.DrawGeometry(null, antsPen, geometry);
-
-        if (!string.IsNullOrWhiteSpace(region.Id))
-            DrawIdBadge(context, region.Id, topLeft, isSelected);
 
         if (isSelected)
             DrawDeleteButton(context, topRight);
@@ -267,10 +205,10 @@ public sealed class RegionOverlayControl : Control
                 10,
                 fg);
 
-            const double padX = 6;
-            const double padY = 2;
-            var w = Math.Max(24, formatted.Width + padX * 2);
-            var h = formatted.Height + padY * 2;
+            const double padX = 8;
+            const double padY = 3;
+            var w = Math.Max(30, formatted.Width + padX * 2);
+            var h = Math.Max(22, formatted.Height + padY * 2);
             var rect = new Rect(cursorX, tagY, w, h);
 
             IBrush bg = hasText
@@ -281,9 +219,9 @@ public sealed class RegionOverlayControl : Control
                 ? activeBorderPen
                 : (hasText ? null : emptyPen);
 
-            context.DrawRectangle(bg, border, rect, 4, 4);
+            context.DrawRectangle(bg, border, rect, h / 2, h / 2);
             var textX = rect.X + (w - formatted.Width) / 2.0;
-            context.DrawText(formatted, new Point(textX, rect.Y + padY));
+            context.DrawText(formatted, new Point(textX, rect.Y + (h - formatted.Height) / 2.0));
 
             _languageTagHitboxes.Add(new LanguageTagHitbox(rect, region, langCode));
             cursorX += w + 4.0;
@@ -392,33 +330,6 @@ public sealed class RegionOverlayControl : Control
     }
 
     private static Point ToControl(Point2D pt, double sx, double sy) => new(pt.X * sx, pt.Y * sy);
-
-    private static void DrawIdBadge(DrawingContext context, string id, Point anchor, bool isSelected)
-    {
-        IBrush fg = isSelected ? Brushes.Black : new SolidColorBrush(Color.FromRgb(0, 225, 255));
-        var bg = isSelected
-            ? new SolidColorBrush(Color.FromArgb(240, 255, 200, 0))
-            : new SolidColorBrush(Color.FromArgb(215, 18, 22, 30));
-
-        var formatted = new FormattedText(
-            id,
-            CultureInfo.InvariantCulture,
-            FlowDirection.LeftToRight,
-            new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Bold),
-            11,
-            fg);
-
-        const double padX = 5;
-        const double padY = 2;
-        var badgeW = formatted.Width + padX * 2;
-        var badgeH = formatted.Height + padY * 2;
-        var bx = Math.Max(2, anchor.X);
-        var by = Math.Max(2, anchor.Y - badgeH - 2);
-
-        var rect = new Rect(bx, by, badgeW, badgeH);
-        context.DrawRectangle(bg, null, rect, 4, 4);
-        context.DrawText(formatted, new Point(bx + padX, by + padY));
-    }
 
     private static Geometry? BuildGeometry(
         RegionShape shape,

@@ -19,6 +19,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\ComicISO.Demo\ComicISO.Demo.csproj" />
+    <ProjectReference Include="..\..\src\ComicISO.Reader.Core\ComicISO.Reader.Core.csproj" />
     <ProjectReference Include="..\..\src\ComicISO.Format\ComicISO.Format.csproj" />
     <ProjectReference Include="..\..\src\ComicISO.Rendering\ComicISO.Rendering.csproj" />
     <ProjectReference Include="..\..\src\ComicISO.Import\ComicISO.Import.csproj" />

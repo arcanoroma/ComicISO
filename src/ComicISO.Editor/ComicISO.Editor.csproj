@@ -1,6 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <ProjectReference Include="..\ComicISO.UI\ComicISO.UI.csproj" />
+    <ProjectReference Include="..\ComicISO.Demo\ComicISO.Demo.csproj" />
     <ProjectReference Include="..\ComicISO.Format\ComicISO.Format.csproj" />
     <ProjectReference Include="..\ComicISO.Rendering\ComicISO.Rendering.csproj" />
     <ProjectReference Include="..\ComicISO.Import\ComicISO.Import.csproj" />
@@ -21,6 +23,9 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\Fonts\*.ttf" />
+    <EmbeddedResource Include="Assets\Fonts\*-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Assets\Fonts\*-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Assets\Fonts\FONTS_LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
