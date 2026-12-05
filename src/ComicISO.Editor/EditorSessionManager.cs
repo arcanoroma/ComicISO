@@ -28,7 +28,6 @@ public sealed record LoadedSession(
 /// </summary>
 public static class EditorSessionManager
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     public static string DefaultSessionDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -61,7 +60,7 @@ public static class EditorSessionManager
         try
         {
             var json = File.ReadAllText(statePath);
-            return JsonSerializer.Deserialize<EditorSessionState>(json, JsonOptions);
+            return JsonSerializer.Deserialize(json, EditorJsonContext.Default.EditorSessionState);
         }
         catch
         {
@@ -95,7 +94,7 @@ public static class EditorSessionManager
 
         state.Title = package.Manifest.Metadata.Title;
         state.SavedAtUtc = DateTime.UtcNow;
-        File.WriteAllText(Path.Combine(dir, "session.json"), JsonSerializer.Serialize(state, JsonOptions));
+        File.WriteAllText(Path.Combine(dir, "session.json"), JsonSerializer.Serialize(state, EditorJsonContext.Default.EditorSessionState));
     }
 
     public static LoadedSession LoadSession(string? sessionDir = null)
@@ -108,7 +107,7 @@ public static class EditorSessionManager
         using (var reader = ComicArchiveReader.Open(cisoPath))
             package = reader.ToPackage();
 
-        var state = JsonSerializer.Deserialize<EditorSessionState>(File.ReadAllText(statePath), JsonOptions)
+        var state = JsonSerializer.Deserialize(File.ReadAllText(statePath), EditorJsonContext.Default.EditorSessionState)
                     ?? new EditorSessionState();
 
         var originals = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);

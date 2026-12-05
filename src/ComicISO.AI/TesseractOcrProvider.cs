@@ -2,7 +2,6 @@ using System.Text.RegularExpressions;
 using ComicISO.Format.Models;
 using ComicISO.Rendering;
 using SkiaSharp;
-using Tesseract;
 
 namespace ComicISO.AI;
 
@@ -19,8 +18,9 @@ public sealed partial class TesseractOcrProvider : IOcrProvider
 
     public TesseractOcrProvider(string? tessDataPath = null)
     {
-        _tessDataPath = tessDataPath
-            ?? Path.Combine(AppContext.BaseDirectory, "tessdata");
+        _tessDataPath = tessDataPath ?? (Directory.Exists(Path.Combine(AppContext.BaseDirectory, "tessdata"))
+            ? Path.Combine(AppContext.BaseDirectory, "tessdata")
+            : Path.Combine(AppContext.GetData("ComicISO.NativeDirectory") as string ?? AppContext.BaseDirectory, "tessdata"));
     }
 
     public string RecognizeText(byte[] pageImageBytes, RegionShape region, string? languageHint = null)
@@ -43,10 +43,7 @@ public sealed partial class TesseractOcrProvider : IOcrProvider
         {
             lock (NativeOcrLock)
             {
-                using var engine = new TesseractEngine(_tessDataPath, tessLang, EngineMode.Default);
-                using var pix = Pix.LoadFromMemory(cropPng);
-                using var page = engine.Process(pix, PageSegMode.Auto);
-                var raw = page.GetText();
+                var raw = NativeTesseract.Recognize(cropPng, _tessDataPath, tessLang);
                 return CleanOcrText(raw);
             }
         }

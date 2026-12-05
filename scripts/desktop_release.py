@@ -20,7 +20,7 @@ def run(*args, **kwargs):
 def copy_notices(destination, project):
     notices = destination / 'licenses'
     notices.mkdir(parents=True, exist_ok=True)
-    for relative, name in [('LICENSE', 'ComicISO-GPL-3.0.txt'), ('src/ComicISO.Format/LICENSE', 'ComicISO.Format-MIT.txt'), ('src/ComicISO.Rendering/LICENSE', 'ComicISO.Rendering-MIT.txt')]:
+    for relative, name in [('LICENSE', 'ComicISO-GPL-3.0.txt'), ('src/ComicISO.Format/LICENSE', 'ComicISO.Format-MIT.txt'), ('src/ComicISO.Rendering/LICENSE', 'ComicISO.Rendering-MIT.txt'), ('sdk/licenses/dotnet-LICENSE.txt', 'dotnet-MIT.txt'), ('src/ComicISO.AI/tessdata/LICENSE', 'tessdata-Apache-2.0.txt')]:
         shutil.copy2(ROOT / relative, notices / name)
     for folder in ['src/ComicISO.UI/Assets', 'src/ComicISO.Editor/Assets/Fonts']:
         for path in (ROOT / folder).rglob('*.txt'):
@@ -67,25 +67,22 @@ def build(rid, version, output):
         if staging.exists():
             raise RuntimeError(f'Output already exists: {staging}')
         project = ROOT / f'src/{project_name}/{project_name}.csproj'
-        run('dotnet', 'publish', project, '-c', 'Release', '-r', rid, '--self-contained', 'true',
-            '-p:PublishSingleFile=false', '-p:PublishTrimmed=false', '-p:NuGetAudit=false',
-            f'-p:Version={version}', '-p:DebugType=None', '-p:DebugSymbols=false', '-o', staging, cwd=ROOT)
-        exe = staging / (project_name + ('.exe' if rid.startswith('win') else ''))
-        if not exe.is_file() or not (staging / (project_name + '.runtimeconfig.json')).is_file():
-            raise RuntimeError('Missing published apphost/runtime configuration')
-        run(exe, '--smoke-test', timeout=120, cwd=staging)
-        copy_notices(staging, project)
+        from native_bundle import publish
+        exe = publish(ROOT, project, rid, version, staging)
         readme = f'''ComicISO {app} {version} — {rid}
 
-This package includes the .NET runtime. Extract the complete package before launching.
+NativeAOT build: the application is compiled into one native executable. No .NET installation is needed.
+Native dependencies are embedded and extracted into a versioned per-user cache at startup.
 '''
         if rid.startswith('win'):
-            readme += f'Run {project_name}.exe from the extracted folder. Keep its DLLs and Assets folders alongside it.\n'
+            readme += f'Run {project_name}.exe from the extracted folder. The executable can be used on its own; its dependencies and notices are embedded.\n'
         elif rid.startswith('osx'):
             readme += f'Open ComicISO {app}.app. The bundle is ad-hoc signed and is not notarized with an Apple Developer identity.\n'
         else:
             readme += f'Run ./{project_name} from an X11 or Wayland desktop with the normal Avalonia system dependencies (including fontconfig).\n'
         readme += '''
+Reader formats: CISO, CBZ, CBR and PDF.
+Drag anywhere on the top title bar to move the window.
 Original artwork is preserved; translated lettering is composed in memory.
 Ctrl + wheel zooms the comic. Wheel page turns have resistance, then hold at
 the top/bottom until a 250 ms pause ends the gesture.
@@ -121,11 +118,8 @@ Source and releases: https://github.com/arcanoroma/ComicISO
             with tarfile.open(archive, 'w:gz') as tar:
                 tar.add(staging, arcname=package_name)
         else:
-            archive = output / (package_name + '.zip')
-            with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-                for path in staging.rglob('*'):
-                    if path.is_file():
-                        z.write(path, str(Path(package_name) / path.relative_to(staging)))
+            archive = output / (package_name + '.exe')
+            shutil.copy2(exe, archive)
         with archive.open('rb') as binary:
             digest = hashlib.file_digest(binary, 'sha256').hexdigest()
         archive.with_name(archive.name + '.sha256').write_text(f'{digest}  {archive.name}\n', encoding='ascii')

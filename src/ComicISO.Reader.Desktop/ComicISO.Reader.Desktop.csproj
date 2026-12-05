@@ -15,4 +15,5 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <Import Project="$(NativeBundleProps)" Condition="'$(NativeBundleProps)' != ''" />
 </Project>

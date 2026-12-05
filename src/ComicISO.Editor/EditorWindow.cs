@@ -275,11 +275,14 @@ public sealed class EditorWindow : Window
                     Margin = new Thickness(0, 5, 0, 0)
                 };
 
-                label.Bind(TextBlock.TextProperty, new Avalonia.Data.Binding(nameof(PageCardItem.PageNumber))
+                void UpdatePageNumber() => label.Text = $"Pagina {item.PageNumber}";
+                System.ComponentModel.PropertyChangedEventHandler numberChanged = (_, change) =>
                 {
-                    Source = item,
-                    StringFormat = "Pagina {0}"
-                });
+                    if (change.PropertyName == nameof(PageCardItem.PageNumber)) UpdatePageNumber();
+                };
+                UpdatePageNumber();
+                label.AttachedToVisualTree += (_, _) => { UpdatePageNumber(); item.PropertyChanged += numberChanged; };
+                label.DetachedFromVisualTree += (_, _) => item.PropertyChanged -= numberChanged;
 
                 return new Border
                 {
@@ -2140,7 +2143,7 @@ public sealed class EditorWindow : Window
     private void RefreshRegionLangCombo()
     {
         _regionLangCombo.ItemsSource = _package.Manifest.Languages.ToList();
-        _regionLangCombo.DisplayMemberBinding = new Avalonia.Data.Binding(nameof(LanguageEntry.Name));
+        _regionLangCombo.ItemTemplate = new FuncDataTemplate<LanguageEntry>((language, _) => new TextBlock { Text = language?.Name });
     }
 
     private void RefreshRegionsList()

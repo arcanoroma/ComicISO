@@ -5,11 +5,15 @@
     <ProjectReference Include="..\ComicISO.Demo\ComicISO.Demo.csproj" />
     <ProjectReference Include="..\ComicISO.Format\ComicISO.Format.csproj" />
     <ProjectReference Include="..\ComicISO.Rendering\ComicISO.Rendering.csproj" />
+    <ProjectReference Include="..\ComicISO.Import\ComicISO.Import.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.2.1" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\smoke.cbr" />
   </ItemGroup>
 
   <PropertyGroup>

@@ -54,14 +54,15 @@ public static class StudioChrome
             TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(24, 0)
         };
-        var titleGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), Height = 46, Margin = new Thickness(20, 0) };
+        var titleGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), Height = 46, Margin = new Thickness(20, 0), Background = Brushes.Transparent };
         titleGrid.Children.Add(left);
         Grid.SetColumn(title, 1);
         titleGrid.Children.Add(title);
         var label = StudioTheme.Eyebrow(mode == "Editor" ? "LOCALIZATION STUDIO" : "READING ROOM");
         Grid.SetColumn(label, 2);
         titleGrid.Children.Add(label);
-        titleGrid.PointerPressed += (_, e) =>
+        var top = new Border { Background = StudioTheme.Brush("#8C161E30"), BorderBrush = StudioTheme.Line, BorderThickness = new Thickness(0, 0, 0, 1), Child = titleGrid };
+        top.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
             if (!e.GetCurrentPoint(titleGrid).Properties.IsLeftButtonPressed ||
                 (e.Source as Visual)?.GetSelfAndVisualAncestors().OfType<Button>().Any() == true)
@@ -71,14 +72,13 @@ public static class StudioChrome
             else
                 window.BeginMoveDrag(e);
             e.Handled = true;
-        };
+        }, RoutingStrategies.Tunnel);
         window.PropertyChanged += (_, e) =>
         {
             if (e.Property == Window.TitleProperty)
                 title.Text = window.Title;
         };
 
-        var top = new Border { Background = StudioTheme.Brush("#8C161E30"), BorderBrush = StudioTheme.Line, BorderThickness = new Thickness(0, 0, 0, 1), Child = titleGrid };
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,1,*") };
         layout.Children.Add(top);
         var accentLine = new Border { Background = StudioTheme.Gradient("#495AA44B", "#455F96D6", "#456550A4"), Height = 1 };

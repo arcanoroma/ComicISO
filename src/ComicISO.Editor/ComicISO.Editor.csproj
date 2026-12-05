@@ -28,4 +28,5 @@
     <None Update="Assets\Fonts\FONTS_LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <Import Project="$(NativeBundleProps)" Condition="'$(NativeBundleProps)' != ''" />
 </Project>

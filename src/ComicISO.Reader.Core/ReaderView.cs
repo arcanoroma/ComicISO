@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Automation;
 using ComicISO.UI;
 using Avalonia.Controls;
@@ -39,13 +39,15 @@ public sealed class ReaderView : UserControl
     private int _currentPageIndex;
     private string _currentLanguage = string.Empty;
     private bool _suppressSelectionEvents;
+    private long _loadSerial;
+    private readonly Cursor _waitingCursor = new(StandardCursorType.Wait);
 
     public ReaderView(string? initialFilePath = null)
     {
         Focusable = true;
         Background = Brushes.Transparent;
 
-        var openButton = new Button { Content = StudioIcon.Label("folder-open", "Apri .ciso", Brushes.White) };
+        var openButton = new Button { Content = StudioIcon.Label("folder-open", "Apri fumetto", Brushes.White) };
         openButton.Classes.Add("primary");
         openButton.Click += async (_, _) => await OpenFileAsync();
         var demoButton = new Button { Content = "Demo" };
@@ -149,7 +151,7 @@ public sealed class ReaderView : UserControl
             Grid.SetRow(actions, narrow ? 1 : 0);
             actions.Margin = narrow ? new Thickness(0, 15, 0, 0) : new Thickness(0);
         };
-        DetachedFromVisualTree += (_, _) => { _pageWheelNavigator.Dispose(); _archiveReader?.Dispose(); };
+        DetachedFromVisualTree += (_, _) => { _loadSerial++; _pageWheelNavigator.Dispose(); _archiveReader?.Dispose(); };
         KeyDown += async (_, e) =>
         {
             var rtl = _archiveReader?.Manifest.Metadata.ReadingDirection == ReadingDirection.Rtl;
@@ -160,7 +162,7 @@ public sealed class ReaderView : UserControl
             else if (e.Key == Key.O && e.KeyModifiers.HasFlag(KeyModifiers.Control)) await OpenFileAsync();
         };
         if (!string.IsNullOrWhiteSpace(initialFilePath) && File.Exists(initialFilePath))
-            LoadFile(initialFilePath);
+            AttachedToVisualTree += async (_, _) => await LoadFileAsync(initialFilePath);
         else
             LoadDemo();
     }
@@ -207,12 +209,14 @@ public sealed class ReaderView : UserControl
 
     public void LoadFile(string filePath)
     {
-        var reader = ComicArchiveReader.Open(filePath);
+        var reader = ReaderDocument.Open(filePath);
         SetArchiveReader(reader);
     }
 
     public void LoadDemo()
     {
+        _loadSerial++;
+        Cursor = null;
         var stream = DemoComicBuilder.BuildDemoStream();
         var reader = ComicArchiveReader.Open(stream, leaveOpen: false);
         SetArchiveReader(reader);
@@ -220,6 +224,8 @@ public sealed class ReaderView : UserControl
 
     public void LoadTextDemo()
     {
+        _loadSerial++;
+        Cursor = null;
         var stream = DemoComicBuilder.BuildTextDemoStream();
         var reader = ComicArchiveReader.Open(stream, leaveOpen: false);
         SetArchiveReader(reader);
@@ -233,11 +239,14 @@ public sealed class ReaderView : UserControl
 
         var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Open ComicISO Archive",
+            Title = "Apri CISO, CBZ, CBR o PDF",
             AllowMultiple = false,
             FileTypeFilter =
             [
-                new FilePickerFileType("ComicISO Archive") { Patterns = ["*.ciso"] },
+                new FilePickerFileType("Fumetti e PDF") { Patterns = ["*.ciso", "*.cbz", "*.cbr", "*.pdf"] },
+                new FilePickerFileType("ComicISO") { Patterns = ["*.ciso"] },
+                new FilePickerFileType("CBZ / CBR") { Patterns = ["*.cbz", "*.cbr"] },
+                new FilePickerFileType("PDF") { Patterns = ["*.pdf"] },
                 FilePickerFileTypes.All
             ]
         });
@@ -246,11 +255,30 @@ public sealed class ReaderView : UserControl
             return;
 
         await using var sourceStream = await files[0].OpenReadAsync();
-        var ms = new MemoryStream();
-        await sourceStream.CopyToAsync(ms);
-        ms.Position = 0;
+        await LoadDocumentAsync(() => ReaderDocument.Open(sourceStream, files[0].Name));
+    }
 
-        SetArchiveReader(ComicArchiveReader.Open(ms, leaveOpen: false));
+    private Task LoadFileAsync(string path) => LoadDocumentAsync(() => ReaderDocument.Open(path));
+
+    private async Task LoadDocumentAsync(Func<ComicArchiveReader> open)
+    {
+        var serial = ++_loadSerial;
+        Cursor = _waitingCursor;
+        _pageStatusText.Text = "Apertura…";
+        try
+        {
+            var reader = await Task.Run(open);
+            if (serial != _loadSerial) { reader.Dispose(); return; }
+            SetArchiveReader(reader);
+            ToolTip.SetTip(_pageStatusText, null);
+        }
+        catch (Exception ex)
+        {
+            if (serial != _loadSerial) return;
+            _pageStatusText.Text = "Apertura non riuscita";
+            ToolTip.SetTip(_pageStatusText, ex.Message);
+        }
+        finally { if (serial == _loadSerial) Cursor = null; }
     }
 
     private void SetArchiveReader(ComicArchiveReader reader)
@@ -269,7 +297,7 @@ public sealed class ReaderView : UserControl
         try
         {
             _languageCombo.ItemsSource = reader.Manifest.Languages;
-            _languageCombo.DisplayMemberBinding = new Avalonia.Data.Binding(nameof(LanguageEntry.Name));
+            _languageCombo.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<LanguageEntry>((language, _) => new TextBlock { Text = language?.Name });
 
             var defaultLang = reader.Manifest.Languages.FirstOrDefault(
                                   l => string.Equals(l.Code, reader.Manifest.Metadata.DefaultLanguage, StringComparison.OrdinalIgnoreCase))

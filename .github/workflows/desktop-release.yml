@@ -7,7 +7,7 @@ on:
       tag:
         description: Existing version tag to build and publish
         required: true
-        default: v1.0.0
+        default: v1.1.0
 permissions:
   contents: read
 jobs:
@@ -51,6 +51,7 @@ jobs:
           name: desktop-${{ matrix.rid }}
           if-no-files-found: error
           path: |
+            dist/desktop/*.exe
             dist/desktop/*.zip
             dist/desktop/*.tar.gz
             dist/desktop/*.sha256
@@ -77,5 +78,5 @@ jobs:
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release-assets/* --clobber
           else
-            gh release create "$RELEASE_TAG" release-assets/* --verify-tag --latest --title "ComicISO ${RELEASE_TAG#v} — Editor & Reader" --notes-file docs/RELEASE_NOTES_1.0.0.md
+            gh release create "$RELEASE_TAG" release-assets/* --verify-tag --latest --title "ComicISO ${RELEASE_TAG#v} — Editor & Reader" --notes-file docs/RELEASE_NOTES_1.1.0.md
           fi

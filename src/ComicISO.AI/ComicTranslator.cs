@@ -1,4 +1,4 @@
-using System.Net.Http.Headers;
+﻿using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -123,24 +123,15 @@ public sealed class OpenAiCompatibleTranslationProvider : ITranslationProvider
         if (string.IsNullOrWhiteSpace(text) || string.Equals(sourceLang, targetLang, StringComparison.OrdinalIgnoreCase))
             return text;
 
-        var payload = new
-        {
-            model = _modelName,
-            temperature = 0.2,
-            messages = new object[]
-            {
-                new
-                {
-                    role = "system",
-                    content = $"You are an expert comic book translator. Translate comic speech bubble dialogue from '{sourceLang}' to '{targetLang}'. Keep dialogue natural, idiomatic, and concise so it fits inside speech bubbles. Preserve any inline HTML tags such as <b>, <i>, or <br/>. Output ONLY the translated text with no quotes or explanations."
-                },
-                new { role = "user", content = text }
-            }
-        };
+        var payload = new ChatRequest(_modelName, 0.2,
+        [
+            new ChatMessage("system", $"You are an expert comic book translator. Translate comic speech bubble dialogue from '{sourceLang}' to '{targetLang}'. Keep dialogue natural, idiomatic, and concise so it fits inside speech bubbles. Preserve any inline HTML tags such as <b>, <i>, or <br/>. Output ONLY the translated text with no quotes or explanations."),
+            new ChatMessage("user", text)
+        ]);
 
         using var req = new HttpRequestMessage(HttpMethod.Post, _endpointUrl)
         {
-            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            Content = new StringContent(JsonSerializer.Serialize(payload, TranslationJsonContext.Default.ChatRequest), Encoding.UTF8, "application/json")
         };
 
         if (!string.IsNullOrWhiteSpace(_apiKey))
@@ -196,17 +187,13 @@ public sealed class DeepLTranslationProvider : ITranslationProvider
             ? "https://api-free.deepl.com/v2/translate"
             : "https://api.deepl.com/v2/translate";
 
-        var payload = new
-        {
-            text = new[] { text },
-            source_lang = sourceLang.Trim().Split('-', '_')[0].ToUpperInvariant(),
-            target_lang = targetLang.Trim().Split('-', '_')[0].ToUpperInvariant(),
-            tag_handling = "xml"
-        };
+        var payload = new DeepLRequest([text],
+            sourceLang.Trim().Split('-', '_')[0].ToUpperInvariant(),
+            targetLang.Trim().Split('-', '_')[0].ToUpperInvariant(), "xml");
 
         using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
         {
-            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            Content = new StringContent(JsonSerializer.Serialize(payload, TranslationJsonContext.Default.DeepLRequest), Encoding.UTF8, "application/json")
         };
         req.Headers.TryAddWithoutValidation("Authorization", $"DeepL-Auth-Key {_apiKey}");
 
@@ -243,8 +230,9 @@ public static class ComicTranslator
     private static readonly JsonSerializerOptions SettingsJsonOptions = new()
     {
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() }
+        Converters = { new JsonStringEnumConverter<TranslationProviderKind>() }
     };
+    private static readonly TranslationJsonContext SettingsJsonContext = new(SettingsJsonOptions);
 
     public static ITranslationProvider CreateProvider(TranslationSettings settings) => settings.Provider switch
     {
@@ -331,7 +319,7 @@ public static class ComicTranslator
 
         try
         {
-            return JsonSerializer.Deserialize<TranslationSettings>(File.ReadAllText(file), SettingsJsonOptions)
+            return JsonSerializer.Deserialize(File.ReadAllText(file), SettingsJsonContext.TranslationSettings)
                    ?? new TranslationSettings();
         }
         catch
@@ -347,7 +335,7 @@ public static class ComicTranslator
         if (!string.IsNullOrWhiteSpace(dir))
             Directory.CreateDirectory(dir);
 
-        File.WriteAllText(file, JsonSerializer.Serialize(settings, SettingsJsonOptions));
+        File.WriteAllText(file, JsonSerializer.Serialize(settings, SettingsJsonContext.TranslationSettings));
     }
 
     private static string DefaultSettingsPath => Path.Combine(

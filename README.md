@@ -10,7 +10,7 @@ Instead of keeping separate `.cbr`/`.cbz` archives for every language, a single 
 
 ## Download desktop apps
 
-Download [ComicISO 1.0.0 — Editor and Reader](https://github.com/arcanoroma/ComicISO/releases/tag/v1.0.0). Separate packages are provided for Windows x64, Linux x64 and macOS (Intel and Apple Silicon), including the .NET runtime. Extract the full package before launching. The macOS bundles have ad-hoc signatures and are not notarized. See [release notes](docs/RELEASE_NOTES_1.0.0.md) for details.
+Download [ComicISO 1.1.0 NativeAOT — Editor and Reader](https://github.com/arcanoroma/ComicISO/releases/tag/v1.1.0). Separate packages are provided for Windows x64, Linux x64 and macOS (Intel and Apple Silicon), as native executables. Windows downloads are single `.exe` files; native dependencies are embedded and extracted into a per-user cache at startup. No .NET runtime installation is needed. The Reader also opens CBZ, CBR and PDF directly. The macOS bundles have ad-hoc signatures and are not notarized. See [release notes](docs/RELEASE_NOTES_1.1.0.md) for details.
 
 ## Why ComicISO?
 
@@ -101,4 +101,4 @@ The [native SDK](sdk/README.md), [ComicISO.Format](src/ComicISO.Format/LICENSE),
 
 ## Building desktop release packages
 
-After the normal tests, use `python scripts/desktop_release.py --rid win-x64 --version 1.0.0` on the target operating system. Other supported RIDs are `linux-x64`, `osx-x64` and `osx-arm64`. The script publishes self-contained Editor/Reader builds, exercises each published executable with `--smoke-test`, bundles licenses and creates archives with SHA256 checksums. GitHub Actions performs the four native builds and publishes the release on a `v*` tag.
+After the normal tests, use `python scripts/desktop_release.py --rid win-x64 --version 1.1.0` on the target operating system. Other supported RIDs are `linux-x64`, `osx-x64` and `osx-arm64`. The script publishes NativeAOT Editor/Reader executables with embedded native dependencies, exercises each published executable with `--smoke-test`, bundles licenses and creates archives with SHA256 checksums. GitHub Actions performs the four native builds and publishes the release on a `v*` tag.
